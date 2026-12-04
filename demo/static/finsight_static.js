@@ -80,9 +80,8 @@
     if (evidence.some(c => c.metadata.status === "CRITICAL")) {
       action = " Recommended action: rightsize or scale the affected workload " +
                "now and re-baseline the headroom alert.";
-    } else if (evidence.some(c => "excess" in c.metadata)) {
-      // Mirrors rag.py exactly, including its key check: metadata holds
-      // "excess_usd", so this branch never fires there either. Keep in sync.
+    } else if (evidence.some(c => "excess_usd" in c.metadata)) {
+      // Mirrors rag.py exactly. Keep in sync (tests/test_static_parity.py).
       action = " Recommended action: confirm the suspected root cause and apply " +
                "the corresponding guardrail (teardown, log-level, replica cleanup).";
     }
