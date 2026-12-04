@@ -93,7 +93,7 @@ flowchart TD
 ```mermaid
 flowchart LR
     A["GIVEN a clean clone"] --> B["WHEN ./demo/demo.sh --offline"]
-    B --> C["venv + deps"] --> D{"14 tests<br/>pass?"}
+    B --> C["venv + deps"] --> D{"all tests<br/>pass?"}
     D -- no --> X["stop — fix before stage"]:::crit
     D -- yes --> E["uvicorn :8000"] --> F{"smoke_test<br/>all ✓?"}
     F -- no --> X
@@ -112,15 +112,18 @@ flowchart LR
 | HEALTHY stream is HEALTHY | `test_capacity_app_reports_healthy_where_expected` | unit |
 | Forecast accuracy (MAPE < 8%) | `test_capacity_app_forecast_is_accurate` | unit |
 | Interval brackets forecast | `test_cost_forecast_has_interval` | unit |
-| Status from days-to-breach (Outline) | `Forecast.status` logic, no dedicated test | **gap** |
+| Status from days-to-breach (Outline) | `test_forecast_status_boundaries` (30/31-day edge) | unit |
 | All 5 incidents recovered | `test_cost_app_catches_injected_anomalies` | unit |
 | Attribution sums to 100% | `test_cost_app_attribution_sums_to_total` | unit |
 | CRITICAL first for risk questions | `test_rag_surfaces_critical_first_for_risk_queries` | unit |
 | Every citation is in the corpus | `test_rag_answers_are_grounded` | unit (contract) |
 | Off-domain is declined | `test_rag_declines_when_no_facts` | unit (contract) |
-| LLM failure → template fallback | `FinSightRAG._compose` try/except, no dedicated test | **gap** |
+| LLM failure → template fallback | `test_llm_failure_falls_back_to_template` | unit |
+| LLM citing facts it wasn't shown → rejected | `test_llm_ungrounded_answer_is_rejected` | unit (contract) |
+| Anomaly answers carry a guardrail action | `test_anomaly_question_gets_guardrail_action` | unit |
+| Golden-set quality (grounding, declines, hit@3) | `evals/run_evals.py --strict` in CI | eval |
 | Dimension boost (RDS / eu-west-1) | covered by the demo video, Q3 | manual |
 | One-command demo, panels, contract pre-flight | `demo/smoke_test.sh` | smoke |
 | Container non-root + healthcheck + `$PORT` | verified while building this demo | manual |
 
-**Suggested next tests** (both are small): a parametrised test of `Forecast.status` covering the 30/31-day boundary, and an LLM-fallback test that sets a dummy key and monkeypatches `anthropic.Anthropic` to raise.
+Both earlier gaps are closed. The eval report ([`evals/REPORT.md`](../../evals/REPORT.md)) tracks one known retrieval miss (`cost-01`) as the next improvement.

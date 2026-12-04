@@ -126,7 +126,10 @@ finsight/
 ├── notebooks/
 │   └── FinSight_Walkthrough.ipynb   # reproducible end-to-end walkthrough
 ├── tests/
-│   └── test_finsight.py      # engines + grounding-contract tests (14 tests)
+│   ├── test_finsight.py      # engines + grounding-contract tests
+│   ├── test_contracts.py     # status boundaries, LLM fallback, citation verification
+│   └── test_static_parity.py # browser demo == Python answers
+├── evals/                    # golden questions + run_evals.py → REPORT.md (CI-gated)
 ├── docs/                     # diagrams, BDD specs, how-to, flashcards, mind map, demo video
 ├── demo/                     # one-command demo, smoke test, presenter guide, deploy recipes, video recorder
 ├── Dockerfile · docker-compose.yml · Makefile

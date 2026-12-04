@@ -2,7 +2,7 @@
 PORT ?= 8000
 export PYTHONPATH := $(CURDIR)/src
 
-.PHONY: help install test run demo demo-offline demo-docker stop smoke docker video video-voiced static-demo space-dry-run
+.PHONY: help install test evals run demo demo-offline demo-docker stop smoke docker video video-voiced static-demo space-dry-run
 
 help:          ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[36m%-13s\033[0m %s\n", $$1, $$2}'
@@ -10,8 +10,11 @@ help:          ## list targets
 install:       ## install runtime + test deps into the current env
 	pip install -r requirements.txt pytest
 
-test:          ## run the 14-test suite (engines + grounding contract)
+test:          ## run the test suite (engines, grounding contract, parity)
 	python -m pytest tests -v
+
+evals:         ## score RAG against evals/golden.json, write evals/REPORT.md
+	python evals/run_evals.py --strict
 
 run:           ## run the cockpit in the foreground with reload
 	uvicorn api.main:app --reload --port $(PORT)

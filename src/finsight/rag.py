@@ -206,10 +206,20 @@ class FinSightRAG:
         api_key = os.environ.get("ANTHROPIC_API_KEY")
         if api_key and evidence:
             try:
-                return self._compose_llm(question, evidence, api_key), True
+                text = self._compose_llm(question, evidence, api_key)
+                # Trust, but verify: the model may only cite cards it was shown.
+                shown = {c.id for c in evidence}
+                cited = set(re.findall(r"FACT-\d{3}", text))
+                if not cited:
+                    raise ValueError("LLM answer cited no facts")
+                if not cited <= shown:
+                    raise ValueError(f"LLM cited facts it was not given: {sorted(cited - shown)}")
+                return text, True
             except Exception as exc:  # noqa: BLE001 — fall back, never crash the cockpit
                 fallback = self._compose_template(question, evidence)
-                return f"{fallback}\n\n(Note: LLM composition unavailable: {exc})", False
+                # Scrub fact ids from the error so they can't leak into citations.
+                reason = re.sub(r"FACT-\d{3}", "FACT-id", str(exc))
+                return f"{fallback}\n\n(Note: LLM composition unavailable: {reason})", False
         return self._compose_template(question, evidence), False
 
     def _compose_llm(self, question: str, evidence: list[FactCard], api_key: str) -> str:
@@ -260,7 +270,7 @@ class FinSightRAG:
         if any(c.metadata.get("status") == "CRITICAL" for c in evidence):
             action = (" Recommended action: rightsize or scale the affected workload "
                       "now and re-baseline the headroom alert.")
-        elif any("excess" in c.metadata for c in evidence):
+        elif any("excess_usd" in c.metadata for c in evidence):
             action = (" Recommended action: confirm the suspected root cause and apply "
                       "the corresponding guardrail (teardown, log-level, replica cleanup).")
 

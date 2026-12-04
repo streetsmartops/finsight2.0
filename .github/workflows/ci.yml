@@ -24,6 +24,8 @@ jobs:
         run: pip install numpy pandas scikit-learn fastapi "uvicorn[standard]" pydantic httpx pytest
       - name: Tests (engines, grounding contract, static-demo parity)
         run: PYTHONPATH=src pytest tests -v
+      - name: Evals (golden questions; fails on any unexpected regression)
+        run: python evals/run_evals.py --strict --report "$RUNNER_TEMP/REPORT.md"
       - name: Static demo builds
         run: python demo/static/build.py --out site
       - name: Hugging Face Space stages

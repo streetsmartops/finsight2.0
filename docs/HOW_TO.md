@@ -46,7 +46,7 @@ If FinSight answers *"I don't have a grounded fact…"*, the question is outside
 ### Run it locally
 ```bash
 git clone https://github.com/streetsmartops/finsight2.0 && cd finsight2.0
-./demo/demo.sh --offline        # venv → deps → 14 tests → server :8000 → smoke test
+./demo/demo.sh --offline        # venv → deps → tests → server :8000 → smoke test
 # open http://localhost:8000
 ./demo/demo.sh --stop           # when done
 ```
