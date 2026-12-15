@@ -51,6 +51,10 @@ def build_corpus(
     cost_df: pd.DataFrame,
     util_df: pd.DataFrame,
     capacity_threshold: float = 80.0,
+    horizon: int = 45,
+    warning_days: int = 30,
+    anomaly_window: int = 21,
+    anomaly_z: float = 4.0,
 ) -> list[FactCard]:
     cards: list[FactCard] = []
     cid = 0
@@ -91,13 +95,13 @@ def build_corpus(
     )
 
     # ---- Capacity forecasts (Capacity-Mngt-App) ---------------------------------- #
-    cost_fc = forecast_cost(cost_df, horizon=45)
+    cost_fc = forecast_cost(cost_df, horizon=horizon)
     proj = cost_fc.forecast["yhat"].iloc[-1]
     add(
         f"Capacity-Mngt-App projects estate daily spend will reach ${proj:,.0f} per day "
-        f"in 45 days (forecast MAPE {cost_fc.in_sample_mape*100:.1f}%), "
+        f"in {horizon} days (forecast MAPE {cost_fc.in_sample_mape*100:.1f}%), "
         f"implying roughly ${proj*365:,.0f} annualized if the trend holds.",
-        "Capacity-Mngt-App", horizon_days=45, projected_daily_usd=round(proj, 0),
+        "Capacity-Mngt-App", horizon_days=horizon, projected_daily_usd=round(proj, 0),
         mape_pct=round(cost_fc.in_sample_mape*100, 1),
     )
 
@@ -107,7 +111,8 @@ def build_corpus(
             if sub.empty:
                 continue
             fc = forecast_capacity(util_df, prod, region,
-                                   horizon=45, threshold_pct=capacity_threshold)
+                                   horizon=horizon, threshold_pct=capacity_threshold,
+                                   warning_days=warning_days)
             cur = fc.current_value
             if fc.status in ("CRITICAL",):
                 add(
@@ -132,13 +137,13 @@ def build_corpus(
                 add(
                     f"{prod} in {region} is at ~{cur:.0f}% utilization with adequate "
                     f"headroom; Capacity-Mngt-App projects no {capacity_threshold:.0f}% breach "
-                    f"in the next 45 days. Status: HEALTHY.",
+                    f"in the next {horizon} days. Status: HEALTHY.",
                     "Capacity-Mngt-App", product=prod, region=region, status="HEALTHY",
                     current_util_pct=round(cur, 1),
                 )
 
     # ---- Cost anomalies (Cost-Mngt-App) ----------------------------------- #
-    cf = CostMngtApp(z_threshold=4.0)
+    cf = CostMngtApp(window=anomaly_window, z_threshold=anomaly_z)
     anomalies = cf.detect(cost_df)
     if len(anomalies):
         total_excess = anomalies["excess_usd"].sum()

@@ -3,8 +3,8 @@
 Task-oriented instructions, grouped by who's doing the task. Each recipe is copy-pasteable and was run against this repo.
 
 - **Using FinSight** (executives and investors): [ask a good question](#ask-a-good-question) · [read an answer](#read-an-answer) · [read the cockpit](#read-the-cockpit)
-- **Running FinSight** (presenters and operators): [run it locally](#run-it-locally) · [run in Docker](#run-it-in-docker) · [turn on fluent LLM answers](#turn-on-fluent-llm-answers) · [deploy a shareable URL](#deploy-a-shareable-url) · [re-record the demo video](#re-record-the-demo-video)
-- **Extending FinSight** (engineers): [call the API](#call-the-api) · [use it as a Python library](#use-it-as-a-python-library) · [tune the engines](#tune-the-engines) · [add a new fact card](#add-a-new-fact-card) · [plug in real AWS data](#plug-in-real-aws-data) · [add a test](#add-a-test)
+- **Running FinSight** (presenters and operators): [run it locally](#run-it-locally) · [run in Docker](#run-it-in-docker) · [turn on fluent LLM answers](#turn-on-fluent-llm-answers) · [deploy a shareable URL](#deploy-a-shareable-url) · [re-record the demo video](#re-record-the-demo-video) · [run the interview showcase](#run-the-interview-showcase) · [environment variables](#environment-variables)
+- **Extending FinSight** (engineers): [call the API](#call-the-api) · [use it as a Python library](#use-it-as-a-python-library) · [tune the engines](#tune-the-engines) · [change config safely](#change-config-safely) · [add a new fact card](#add-a-new-fact-card) · [plug in real AWS data](#plug-in-real-aws-data) · [add a test](#add-a-test)
 - [Troubleshooting](#troubleshooting)
 
 ---
@@ -106,6 +106,27 @@ To change the story, edit the `SCENES` list in `demo/video/record_demo.py`. The 
 
 ---
 
+### Run the interview showcase
+```bash
+make showcase          # fresh config (v1), tests, server, backtest report, scripted tour
+make showcase-live     # pause between tour acts while you present
+```
+Open `http://localhost:8000/config` and follow [SHOWCASE.md](SHOWCASE.md). Stop with `./demo/showcase/showcase.sh --stop`.
+
+### Environment variables
+None are required. Copy [`.env.example`](../.env.example) for the full annotated list.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | unset | Claude composes answers; unset = template mode |
+| `FINSIGHT_MODEL` | pinned in `rag.py` | Claude model for the composer |
+| `FINSIGHT_CONFIG_UI` | `1` locally, `0` in the Docker image | serve the `/config` control plane |
+| `FINSIGHT_ADMIN_TOKEN` | unset | require `X-Admin-Token` for backtest / apply / rollback |
+| `FINSIGHT_CONFIG_DIR` | `var/config` | where the config version history lives |
+| `FINSIGHT_ASK_PER_MIN` | `0` (off) | per-visitor limit on `/api/ask` |
+| `PORT` / `FINSIGHT_PORT` | `8000` | container port / host port for `docker compose` |
+| `FINSIGHT_CHROMIUM` | auto | browser for re-recording the demo video |
+
 ## Extending FinSight
 
 ### Call the API
@@ -137,18 +158,30 @@ print(FinSightRAG(cost, util).ask("Is Assist in us-east-1 healthy?").answer)
 Each module also runs on its own: `PYTHONPATH=src python -m finsight.rag` (or `.cost_mngt_app`, `.capacity_mngt_app`, `.knowledge_base`, `.data_generator`).
 
 ### Tune the engines
-| Knob | Where | Default | Effect |
-|---|---|---|---|
-| Headroom threshold | `forecast_capacity(threshold_pct=)`, `build_corpus(capacity_threshold=)` | 80 | when a stream turns CRITICAL or WARNING |
-| Forecast horizon | `forecast_capacity(horizon=)` | 45 | how far ahead breaches are looked for |
-| Ridge strength | `CapacityMngtApp(alpha=)` | 2.0 (capacity), 5.0 (cost) | higher means a smoother trend |
-| Interval width | `CapacityMngtApp(interval_z=)` | 1.96 | ≈95% band |
-| Anomaly sensitivity | `CostMngtApp(z_threshold=)` | 4.0 | lower means more flags |
-| Baseline window | `CostMngtApp(window=)` | 21 days | longer means a steadier baseline |
-| Relevance floor | `Retriever.search(min_score=)` | 0.04 | higher means more declines |
-| Evidence size | `FinSightRAG.ask(k=)` | 6 | how many facts reach the composer |
+Every knob that changes what an executive sees is a field on `FinSightConfig` (`src/finsight/config.py`), so the cockpit, the knowledge base and the RAG always agree. The full table, with ranges, is in [CONFIG_MANAGEMENT.md](CONFIG_MANAGEMENT.md#what-can-be-configured).
 
-The API hard-codes some of these (`z_threshold=4.0`, `horizon=45`). Change them in `api/main.py` too, so the cockpit and the corpus stay consistent.
+| Knob | Config field | Default | Effect |
+|---|---|---|---|
+| Headroom threshold | `capacity_threshold_pct` | 80 | when a stream turns CRITICAL or WARNING |
+| Forecast horizon | `forecast_horizon_days` | 45 | how far ahead breaches are looked for |
+| Warning window | `warning_window_days` | 30 | breach inside it = WARNING, later = WATCH |
+| Anomaly sensitivity | `anomaly_z_threshold` | 4.0 | lower means more flags |
+| Baseline window | `anomaly_window_days` | 21 days | longer means a steadier baseline |
+| Relevance floor | `retrieval_min_score` | 0.04 | higher means more declines |
+| Evidence size | `retrieval_top_k` | 6 | how many facts reach the composer |
+
+Two model internals stay as constructor arguments because they aren't operator decisions: ridge strength `CapacityMngtApp(alpha=)` (2.0 capacity, 5.0 cost) and interval width `CapacityMngtApp(interval_z=)` (1.96 ≈ 95%).
+
+### Change config safely
+Don't edit defaults to try an idea. Make a candidate and backtest it:
+```bash
+cat > /tmp/try.json <<'JSON'
+{"anomaly_window_days": 28}
+JSON
+python -m finsight.backtest --candidate /tmp/try.json     # PASS / WARN / FAIL with every gate
+python evals/run_evals.py --config /tmp/try.json          # golden set only
+```
+On a running server, do the same from `http://localhost:8000/config`: pick or edit a candidate, **Run backtest**, then **Apply** (FAIL is refused, WARN needs an acknowledgement) and **Roll back** from the history. To keep a scenario for others, add it to `config/candidates/` with an `_expect` verdict; CI checks it. See [CONFIG_MANAGEMENT.md](CONFIG_MANAGEMENT.md).
 
 ### Add a new fact card
 Every new kind of answer starts as a card in `src/finsight/knowledge_base.py::build_corpus`:

@@ -40,7 +40,7 @@ import os
 import re
 import textwrap
 from dataclasses import dataclass
-from typing import Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 import numpy as np
 import pandas as pd
@@ -48,6 +48,11 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 from .knowledge_base import FactCard, build_corpus
+
+if TYPE_CHECKING:
+    from .config import FinSightConfig
+
+DEFAULT_MODEL = "claude-sonnet-4-6"
 
 
 # --------------------------------------------------------------------------- #
@@ -57,9 +62,18 @@ from .knowledge_base import FactCard, build_corpus
 class Retriever:
     """TF-IDF retriever over the grounding fact corpus."""
 
-    def __init__(self, cards: list[FactCard]):
+    ANOMALY_INTENT_WORDS = ("spike", "jump", "surge", "why did", "bill", "went up", "increase")
+
+    def __init__(
+        self,
+        cards: list[FactCard],
+        dimension_boost: float = 0.15,
+        risk_status_boost: bool = True,
+        anomaly_intent_boost: bool = False,
+        anomaly_intent_weight: float = 0.25,
+    ):
         self.cards = cards
-        self._texts = [self._index_text(c) for c in cards]
+
         # Char-aware tokenization helps match 'us-east-1', 'EKS-Compute', etc.
         # Stopwords removed so similarity is driven by domain content
         # ('capacity', 'spend', 'us-east-1') rather than filler ('is', 'the',
@@ -112,20 +126,20 @@ class Retriever:
              "problem", "spike", "anomaly", "wrong", "issue", "over")
         )
 
-        boost = np.zeros(len(self.cards))
+
         for i, card in enumerate(self.cards):
             # Exact dimension hits the user named.
             for key in ("product", "region", "service"):
                 val = str(card.metadata.get(key, "")).lower()
                 if val and val in ql:
-                    boost[i] += 0.15
+                    boost[i] += self.dimension_boost
             # Status-aware boost for risk-intent questions.
-            if risk_intent:
+            if risk_intent and self.risk_status_boost:
                 status = card.metadata.get("status", "")
                 boost[i] += {"CRITICAL": 0.30, "WARNING": 0.20, "WATCH": 0.10}.get(status, 0.0)
                 if "excess_usd" in card.metadata:
                     boost[i] += 0.10
-        return boost
+
 
 
 # --------------------------------------------------------------------------- #
@@ -201,19 +215,28 @@ class FinSightRAG:
         util_df: Optional[pd.DataFrame] = None,
         cards: Optional[list[FactCard]] = None,
         model: Optional[str] = None,
+
     ):
+        from .config import FinSightConfig
+        self.config = config or FinSightConfig()
+        c = self.config
         if cards is None:
             if cost_df is None or util_df is None:
                 raise ValueError("Provide either cards or (cost_df, util_df).")
-            cards = build_corpus(cost_df, util_df)
+            cards = build_corpus(
+                cost_df, util_df,
+                capacity_threshold=c.capacity_threshold_pct, horizon=c.forecast_horizon_days,
+                warning_days=c.warning_window_days, anomaly_window=c.anomaly_window_days,
+                anomaly_z=c.anomaly_z_threshold,
+            )
         self.cards = cards
-        self.retriever = self.retriever_class(cards)
-        self.model = model or os.environ.get("FINSIGHT_MODEL") or DEFAULT_MODEL
+
 
     # ---- public API ------------------------------------------------------- #
 
-    def ask(self, question: str, k: int = 6) -> RAGAnswer:
-        hits = self.retriever.search(question, k=k)
+    def ask(self, question: str, k: Optional[int] = None) -> RAGAnswer:
+        hits = self.retriever.search(question, k=k or self.config.retrieval_top_k,
+                                     min_score=self.config.retrieval_min_score)
         evidence = [c for c, _ in hits]
 
         answer_text, used_llm = self._compose(question, evidence)
@@ -232,20 +255,14 @@ class FinSightRAG:
         return "\n".join(f"[{c.id}] ({c.source}) {c.text}" for c in evidence)
 
     def _compose(self, question: str, evidence: list[FactCard]) -> tuple[str, bool]:
-        api_key = self._api_key()
-        if api_key and evidence:
+
             try:
-                text = self._compose_llm(question, evidence, api_key)
+                if self._llm is not None:
+                    text = self._llm(question, evidence)
+                else:
+                    text = self._compose_llm(question, evidence, api_key)
                 # Trust, but verify: the model may only cite cards it was shown.
-                shown = {c.id for c in evidence}
-                cited = set(_FACT_ID.findall(text))
-                if not cited:
-                    raise ValueError("LLM answer cited no facts")
-                if not cited <= shown:
-                    raise ValueError(f"LLM cited facts it was not given: {sorted(cited - shown)}")
-                invented = unsupported_numbers(text, evidence)
-                if invented:
-                    raise ValueError("LLM stated numbers that are not in the facts")
+
                 return text, True
             except Exception as exc:  # noqa: BLE001 — fall back, never crash the cockpit
                 fallback = self._compose_template(question, evidence)
@@ -304,7 +321,9 @@ class FinSightRAG:
 
         # Append an action cue when warranted.
         action = ""
-        if any(c.metadata.get("status") == "CRITICAL" for c in evidence):
+        if not self.config.flag("action_cues"):
+            pass
+        elif any(c.metadata.get("status") == "CRITICAL" for c in evidence):
             action = (" Recommended action: rightsize or scale the affected workload "
                       "now and re-baseline the headroom alert.")
         elif any("excess_usd" in c.metadata for c in evidence):

@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>FinSight — Config control plane</title>
+<style>
+  :root {
+    --bg: #0B0F14; --panel: #121821; --panel-2: #161E29; --line: #243140;
+    --ink: #E6EDF3; --ink-dim: #8A9AAB; --ink-faint: #5A6B7C;
+    --signal: #35E0A1; --warn: #F2B441; --crit: #FF5C6C; --watch: #5BC8FF;
+    --mono: "SF Mono", "JetBrains Mono", "Roboto Mono", ui-monospace, Menlo, Consolas, monospace;
+    --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--ink); font-family: var(--sans); line-height: 1.5;
+         -webkit-font-smoothing: antialiased; padding-bottom: 4rem; }
+  a { color: var(--signal); text-decoration: none; }
+  header { border-bottom: 1px solid var(--line); padding: 1.1rem 1.6rem; display: flex; align-items: center;
+           justify-content: space-between; position: sticky; top: 0; z-index: 20;
+           background: rgba(11,15,20,0.9); backdrop-filter: blur(10px); gap: 1rem; flex-wrap: wrap; }
+  .brand { display: flex; align-items: baseline; gap: 0.7rem; }
+  .brand .mark { font-family: var(--mono); font-weight: 700; font-size: 1.15rem; letter-spacing: 0.04em; }
+  .brand .mark b { color: var(--signal); }
+  .brand .sub { font-family: var(--mono); font-size: 0.68rem; color: var(--ink-faint); letter-spacing: 0.16em; text-transform: uppercase; }
+  .hdr-r { font-family: var(--mono); font-size: 0.72rem; color: var(--ink-dim); display: flex; gap: 1rem; align-items: center; }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 1.6rem; }
+  .lede { color: var(--ink-dim); font-size: 0.9rem; max-width: 880px; margin-bottom: 1.3rem; }
+  .lede b { color: var(--ink); font-weight: 600; }
+  .flow { display: flex; gap: 0.4rem; flex-wrap: wrap; font-family: var(--mono); font-size: 0.68rem; margin-bottom: 1.4rem; }
+  .flow span { border: 1px solid var(--line); border-radius: 20px; padding: 0.25rem 0.7rem; color: var(--ink-dim); }
+  .flow span.on { border-color: var(--signal); color: var(--signal); }
+  .flow i { color: var(--ink-faint); font-style: normal; align-self: center; }
+
+  .grid { display: grid; grid-template-columns: 0.95fr 1.05fr; gap: 1.2rem; align-items: start; }
+  @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-bottom: 1.2rem; }
+  .panel h2 { font-family: var(--mono); font-size: 0.72rem; letter-spacing: 0.12em; text-transform: uppercase;
+              color: var(--ink-dim); font-weight: 600; padding: 0.85rem 1.1rem; border-bottom: 1px solid var(--line);
+              display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
+  .panel h2 .tag { color: var(--ink-faint); font-size: 0.62rem; letter-spacing: 0.06em; }
+  .body { padding: 1rem 1.1rem; }
+  .group-h { font-family: var(--mono); font-size: 0.62rem; letter-spacing: 0.14em; text-transform: uppercase;
+             color: var(--ink-faint); margin: 0.9rem 0 0.4rem; }
+  .group-h:first-child { margin-top: 0; }
+
+  .scen { display: grid; gap: 0.5rem; }
+  .scen button { text-align: left; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px;
+                 padding: 0.6rem 0.75rem; color: var(--ink); cursor: pointer; font-family: var(--sans); font-size: 0.84rem; }
+  .scen button:hover { border-color: var(--ink-faint); }
+  .scen button .nm { font-family: var(--mono); font-size: 0.76rem; display: flex; justify-content: space-between; gap: 0.5rem; }
+  .scen button .ds { color: var(--ink-dim); font-size: 0.78rem; margin-top: 0.2rem; }
+
+  .flag, .param { display: grid; grid-template-columns: 1fr auto; gap: 0.2rem 0.8rem; align-items: center;
+                  padding: 0.55rem 0; border-bottom: 1px dashed var(--line); }
+  .flag:last-child, .param:last-child { border-bottom: none; }
+  .flag .lb, .param .lb { font-size: 0.86rem; }
+  .flag .hp, .param .hp { grid-column: 1 / -1; color: var(--ink-faint); font-size: 0.74rem; }
+  .changed .lb::after { content: " • changed"; color: var(--warn); font-family: var(--mono); font-size: 0.66rem; }
+  .risk { font-family: var(--mono); font-size: 0.6rem; letter-spacing: 0.08em; text-transform: uppercase; border-radius: 4px;
+          padding: 0.05rem 0.35rem; margin-left: 0.4rem; border: 1px solid var(--line); color: var(--ink-faint); }
+  .risk.guardrail { color: var(--crit); border-color: rgba(255,92,108,.4); }
+  .risk.experimental { color: var(--watch); border-color: rgba(91,200,255,.4); }
+  .risk.medium { color: var(--warn); border-color: rgba(242,180,65,.4); }
+  .sw { position: relative; width: 38px; height: 21px; }
+  .sw input { opacity: 0; width: 0; height: 0; }
+  .sw span { position: absolute; inset: 0; background: var(--line); border-radius: 20px; cursor: pointer; transition: .15s; }
+  .sw span::before { content: ""; position: absolute; width: 15px; height: 15px; left: 3px; top: 3px; background: var(--ink-dim);
+                     border-radius: 50%; transition: .15s; }
+  .sw input:checked + span { background: rgba(53,224,161,.35); }
+  .sw input:checked + span::before { transform: translateX(17px); background: var(--signal); }
+  input[type=number], input[type=text], input[type=password] {
+    background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 0.35rem 0.55rem;
+    color: var(--ink); font-family: var(--mono); font-size: 0.8rem; outline: none; }
+  input[type=number] { width: 92px; text-align: right; }
+  input:focus { border-color: var(--signal); }
+
+  .btns { display: flex; gap: 0.6rem; flex-wrap: wrap; padding: 0.9rem 1.1rem; border-top: 1px solid var(--line); background: var(--panel-2); }
+  button.btn { border: 1px solid var(--line); background: transparent; color: var(--ink); border-radius: 7px; padding: 0.55rem 1rem;
+               font-family: var(--mono); font-size: 0.74rem; letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer; }
+  button.btn.primary { background: var(--signal); color: #06281C; border-color: var(--signal); font-weight: 700; }
+  button.btn.danger { border-color: rgba(255,92,108,.5); color: var(--crit); }
+  button.btn:disabled { opacity: .4; cursor: not-allowed; }
+  .diff { font-family: var(--mono); font-size: 0.74rem; color: var(--ink-dim); padding: 0.8rem 1.1rem; border-top: 1px solid var(--line); }
+  .diff b { color: var(--warn); font-weight: 600; }
+
+  .verdict { padding: 1rem 1.1rem; display: flex; gap: 1rem; align-items: center; border-bottom: 1px solid var(--line); }
+  .verdict .v { font-family: var(--mono); font-weight: 800; font-size: 1.35rem; letter-spacing: 0.06em; padding: 0.2rem 0.75rem; border-radius: 6px; }
+  .v.PASS { color: var(--signal); background: rgba(53,224,161,.1); }
+  .v.WARN { color: var(--warn); background: rgba(242,180,65,.1); }
+  .v.FAIL { color: var(--crit); background: rgba(255,92,108,.1); }
+  .verdict .why { color: var(--ink-dim); font-size: 0.84rem; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+  th { font-family: var(--mono); font-size: 0.6rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-faint);
+       text-align: left; padding: 0.55rem 1.1rem; border-bottom: 1px solid var(--line); font-weight: 600; }
+  td { padding: 0.5rem 1.1rem; border-bottom: 1px solid var(--line); color: var(--ink-dim); vertical-align: top; }
+  td.num { font-family: var(--mono); text-align: right; }
+  th.num { text-align: right; }
+  tr:last-child td { border-bottom: none; }
+  .ok { color: var(--signal); } .bad { color: var(--crit); } .meh { color: var(--warn); }
+  .sev { font-family: var(--mono); font-size: 0.6rem; color: var(--ink-faint); text-transform: uppercase; }
+  .impact { padding: 0.9rem 1.1rem; border-top: 1px solid var(--line); font-size: 0.84rem; color: var(--ink-dim); }
+  .impact li { margin-left: 1rem; margin-bottom: 0.2rem; }
+  .impact b { color: var(--ink); font-weight: 600; }
+  .empty { color: var(--ink-faint); font-family: var(--mono); font-size: 0.78rem; padding: 1.4rem 1.1rem; }
+  .applybar { display: grid; gap: 0.6rem; padding: 0.9rem 1.1rem; border-top: 1px solid var(--line); background: var(--panel-2); }
+  .applybar label { font-size: 0.8rem; color: var(--ink-dim); display: flex; gap: 0.45rem; align-items: center; }
+  .applybar input[type=text] { width: 100%; }
+  .msg { font-family: var(--mono); font-size: 0.74rem; padding: 0.6rem 1.1rem; display: none; }
+  .msg.show { display: block; }
+  .msg.err { color: var(--crit); background: rgba(255,92,108,.07); }
+  .msg.okm { color: var(--signal); background: rgba(53,224,161,.07); }
+  .pill { font-family: var(--mono); font-size: 0.62rem; padding: 0.1rem 0.45rem; border-radius: 4px; font-weight: 700; letter-spacing: 0.06em; }
+  .pill.PASS { color: var(--signal); background: rgba(53,224,161,.12); }
+  .pill.WARN { color: var(--warn); background: rgba(242,180,65,.12); }
+  .pill.FAIL { color: var(--crit); background: rgba(255,92,108,.12); }
+  .pill.BASELINE, .pill.ROLLBACK { color: var(--watch); background: rgba(91,200,255,.12); }
+  .pill.active { color: #06281C; background: var(--signal); }
+  .probe .row { display: flex; gap: 0.5rem; padding: 1rem 1.1rem 0.6rem; }
+  .probe input { flex: 1; }
+  .probe .out { padding: 0 1.1rem 1rem; font-size: 0.86rem; color: var(--ink); }
+  .probe .ev { font-family: var(--mono); font-size: 0.7rem; color: var(--ink-faint); margin-top: 0.5rem; }
+  .disabled-note { max-width: 640px; margin: 4rem auto; text-align: center; color: var(--ink-dim); }
+  .spin { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--ink-faint); border-top-color: var(--signal);
+          border-radius: 50%; animation: s 0.8s linear infinite; vertical-align: middle; margin-right: 0.4rem; }
+  @keyframes s { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="mark">Fin<b>Sight</b></span>
+    <span class="sub">Config control plane</span>
+  </div>
+  <div class="hdr-r">
+    <span id="active-badge">loading…</span>
+    <a href="/">← Cockpit</a>
+  </div>
+</header>
+
+<div class="wrap" id="app">
+  <p class="lede">
+    Every number on the cockpit depends on a handful of thresholds and feature flags. Here they are
+    <b>managed like code</b>: you draft a candidate, it is <b>backtested</b> against the active config on
+    labelled incidents, a 30-day forecast holdout, the 24 golden questions and an unreliable-LLM drill, and
+    the <b>gates</b> decide whether it can ship. Every apply is a new version, and rollback is one click.
+  </p>
+  <div class="flow" id="flow">
+    <span data-s="draft">1 · draft candidate</span><i>→</i>
+    <span data-s="bt">2 · backtest</span><i>→</i>
+    <span data-s="gate">3 · gates</span><i>→</i>
+    <span data-s="apply">4 · apply new version</span><i>→</i>
+    <span data-s="rb">5 · rollback</span>
+  </div>
+
+  <div class="grid">
+    <div>
+      <div class="panel">
+        <h2>Scenarios <span class="tag">config/candidates/*.json</span></h2>
+        <div class="body"><div class="scen" id="scenarios"></div></div>
+      </div>
+      <div class="panel">
+        <h2>Candidate config <span class="tag" id="cand-fp"></span></h2>
+        <div class="body" id="form"></div>
+        <div class="diff" id="diff">No changes from the active config.</div>
+        <div class="btns">
+          <button class="btn primary" id="bt-btn" onclick="runBacktest()" disabled>Run backtest</button>
+          <button class="btn" onclick="resetForm()">Reset to active</button>
+          <span id="token-wrap" style="display:none"><input type="password" id="token" placeholder="admin token" /></span>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="panel">
+        <h2>Backtest <span class="tag">candidate vs active · seed-42 estate</span></h2>
+        <div id="bt"><div class="empty">Pick a scenario or change a setting, then run a backtest.</div></div>
+        <div class="msg" id="msg"></div>
+      </div>
+      <div class="panel probe">
+        <h2>Probe the live config <span class="tag">POST /api/ask</span></h2>
+        <div class="row">
+          <input type="text" id="probe-q" value="Why did our cloud spend spike, and where?" />
+          <button class="btn" onclick="probe()">Ask</button>
+        </div>
+        <div class="out" id="probe-out"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Version history <span class="tag">append-only · var/config/history.jsonl</span></h2>
+    <div id="history"><div class="empty">loading…</div></div>
+  </div>
+</div>
+
+<script>
+let CFG = null, SCHEMA = null, ACTIVE = null, CAND = null, LAST = null, CAND_LABEL = null;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const clone = o => JSON.parse(JSON.stringify(o));
+function token() { try { return sessionStorage.getItem("fs_token") || ""; } catch (e) { return ""; } }
+
+async function api(url, body) {
+  const opts = body === undefined ? {} : {
+    method: "POST", headers: {"Content-Type": "application/json", "X-Admin-Token": $("token").value || token()},
+    body: JSON.stringify(body)};
+  const r = await fetch(url, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(data.detail || (url + " → " + r.status)); e.status = r.status; throw e; }
+  return data;
+}
+
+function stage(s) { document.querySelectorAll("#flow span").forEach(e => e.classList.toggle("on", e.dataset.s === s)); }
+function flash(text, ok) { const m = $("msg"); m.className = "msg show " + (ok ? "okm" : "err"); m.textContent = text; }
+function clearMsg() { $("msg").className = "msg"; }
+
+async function boot() {
+  CFG = await api("/api/config");
+  if (!CFG.ui_enabled) {
+    $("app").innerHTML = '<div class="disabled-note">The config control plane is turned off on this deployment ' +
+      '(<code>FINSIGHT_CONFIG_UI=0</code>). Run FinSight locally to use it: <code>make showcase</code>.</div>';
+    $("active-badge").textContent = "control plane off";
+    return;
+  }
+  SCHEMA = CFG.schema; ACTIVE = CFG.config;
+  if (CFG.write_requires_token) $("token-wrap").style.display = "";
+  $("active-badge").innerHTML = `active <b style="color:var(--signal)">v${CFG.version}</b> · ${CFG.fingerprint}`;
+  CAND = clone(ACTIVE); CAND_LABEL = null;
+  renderForm(); loadScenarios(); loadHistory(); stage("draft");
+}
+
+function renderForm() {
+  let html = "", group = null;
+  html += '<div class="group-h">Feature flags</div>';
+  for (const [k, s] of Object.entries(SCHEMA.flags)) {
+    html += `<div class="flag" id="row-flags.${k}"><div class="lb">${esc(s.label)}<span class="risk ${s.risk}">${s.risk}</span></div>
+      <label class="sw"><input type="checkbox" data-flag="${k}" ${CAND.flags[k] ? "checked" : ""}><span></span></label>
+      <div class="hp">${esc(s.help)}</div></div>`;
+  }
+  for (const [k, s] of Object.entries(SCHEMA.params)) {
+    if (s.group !== group) { group = s.group; html += `<div class="group-h">${esc(group)}</div>`; }
+    html += `<div class="param" id="row-${k}"><div class="lb">${esc(s.label)}</div>
+      <input type="number" data-param="${k}" min="${s.min}" max="${s.max}" step="${s.step}" value="${CAND[k]}">
+      <div class="hp">${esc(s.help)} <span style="font-family:var(--mono)">[${s.min}–${s.max}]</span></div></div>`;
+  }
+  $("form").innerHTML = html;
+  $("form").querySelectorAll("input[data-flag]").forEach(el => el.onchange = () => {
+    CAND.flags[el.dataset.flag] = el.checked; CAND_LABEL = null; onChange(); });
+  $("form").querySelectorAll("input[data-param]").forEach(el => el.oninput = () => {
+    const s = SCHEMA.params[el.dataset.param];
+    CAND[el.dataset.param] = s.type === "int" ? parseInt(el.value, 10) : parseFloat(el.value);
+    CAND_LABEL = null; onChange(); });
+  onChange();
+}
+
+function changes() {
+  const out = [];
+  for (const k of Object.keys(SCHEMA.params)) if (CAND[k] !== ACTIVE[k]) out.push([k, ACTIVE[k], CAND[k]]);
+  for (const k of Object.keys(SCHEMA.flags)) if (CAND.flags[k] !== ACTIVE.flags[k]) out.push(["flags." + k, ACTIVE.flags[k], CAND.flags[k]]);
+  return out;
+}
+
+function onChange() {
+  const ch = changes();
+  document.querySelectorAll(".flag, .param").forEach(e => e.classList.remove("changed"));
+  ch.forEach(([k]) => { const r = document.getElementById("row-" + k); if (r) r.classList.add("changed"); });
+  $("diff").innerHTML = ch.length
+    ? "Changes vs active: " + ch.map(([k, a, b]) => `<b>${esc(k)}</b> ${esc(a)} → ${esc(b)}`).join(" · ")
+    : "No changes from the active config.";
+  $("bt-btn").disabled = !ch.length;
+  $("cand-fp").textContent = CAND_LABEL ? "scenario: " + CAND_LABEL : (ch.length ? "custom" : "");
+}
+
+function resetForm() { CAND = clone(ACTIVE); CAND_LABEL = null; renderForm(); $("bt").innerHTML =
+  '<div class="empty">Pick a scenario or change a setting, then run a backtest.</div>'; clearMsg(); stage("draft"); }
+
+async function loadScenarios() {
+  const d = await api("/api/config/candidates");
+  $("scenarios").innerHTML = d.rows.map(r => `<button onclick='pickScenario(${JSON.stringify(r.name)})'>
+      <div class="nm"><span>${esc(r.name)}</span>${r.expect ? `<span class="pill ${r.expect}">expect ${r.expect}</span>` : ""}</div>
+      <div class="ds">${esc(r.description)}</div></button>`).join("");
+  window._SCEN = Object.fromEntries(d.rows.map(r => [r.name, r]));
+}
+
+function pickScenario(name) {
+  CAND = clone(ACTIVE);
+  for (const c of window._SCEN[name].changes) {
+    if (c.key.startsWith("flags.")) CAND.flags[c.key.slice(6)] = c.to; else CAND[c.key] = c.to;
+  }
+  CAND_LABEL = name; renderForm(); clearMsg(); stage("draft");
+  $("bt").innerHTML = '<div class="empty">Scenario loaded. Run the backtest to see whether it can ship.</div>';
+}
+
+function payload() {
+  const cfg = {flags: {}};
+  for (const [k, a, b] of changes()) { if (k.startsWith("flags.")) cfg.flags[k.slice(6)] = b; else cfg[k] = b; }
+  return {config: cfg};
+}
+
+async function runBacktest() {
+  clearMsg(); stage("bt");
+  $("bt").innerHTML = '<div class="empty"><span class="spin"></span>replaying the estate under both configs…</div>';
+  try { LAST = await api("/api/config/backtest", payload()); renderBacktest(LAST); stage("gate"); }
+  catch (e) { $("bt").innerHTML = ""; flash(e.message, false); }
+}
+
+const pct = v => (typeof v === "number" ? (v <= 1 ? (v * 100).toFixed(1) + "%" : v) : esc(v));
+
+function renderBacktest(r) {
+  const blocking = r.gates.filter(g => !g.ok && g.severity === "blocking").map(g => g.name);
+  const warns = r.gates.filter(g => !g.ok && g.severity !== "blocking").map(g => g.name);
+  const why = r.verdict === "PASS" ? "Every gate holds. Safe to apply."
+    : r.verdict === "WARN" ? "No guardrail broken, but: " + warns.join("; ") + ". Apply needs an acknowledgement."
+    : "Blocked by: " + blocking.join("; ") + ".";
+  let html = `<div class="verdict"><span class="v ${r.verdict}">${r.verdict}</span><span class="why">${esc(why)}</span></div>`;
+  html += '<table><thead><tr><th>Gate</th><th class="num">Active</th><th class="num">Candidate</th><th></th></tr></thead><tbody>';
+  r.gates.forEach(g => {
+    const cls = g.ok ? "ok" : (g.severity === "blocking" ? "bad" : "meh");
+    html += `<tr><td style="color:var(--ink)">${esc(g.name)}<div class="sev">${g.severity} · ${esc(g.rule)}</div></td>
+      <td class="num">${pct(g.active)}</td><td class="num ${cls}">${pct(g.candidate)}</td>
+      <td class="${cls}">${g.ok ? "✓" : (g.severity === "blocking" ? "✕" : "!")}</td></tr>`;
+  });
+  html += "</tbody></table>";
+  const i = r.impact, A = r.active, C = r.candidate;
+  html += `<div class="impact"><ul>
+    <li>Golden questions <b>${i.eval_pass.active} → ${i.eval_pass.candidate}</b>${i.golden_fixed.length ? " · fixed " + esc(i.golden_fixed.join(", ")) : ""}${i.golden_broken.length ? ' · <span class="bad">broke ' + esc(i.golden_broken.join(", ")) + "</span>" : ""}</li>
+    <li>Anomalies flagged <b>${i.anomalies_flagged.active} → ${i.anomalies_flagged.candidate}</b> against ${C.anomalies.labelled_incident_days} labelled incident stream-days (recall ${pct(A.anomalies.recall)} → ${pct(C.anomalies.recall)})</li>
+    <li>Capacity holdout MAPE <b>${A.capacity.mape_pct}% → ${C.capacity.mape_pct}%</b> · breach alerts ${A.capacity.alerts_raised} → ${C.capacity.alerts_raised}</li>
+    <li>Unreliable-LLM drill grounded <b>${C.guardrail.grounded}/${C.guardrail.questions}</b> (citation verification ${C.guardrail.llm_answers_rejected ? "rejected " + C.guardrail.llm_answers_rejected + " bad answers" : "rejected none"})</li>
+    <li>Capacity status changes: <b>${i.status_changes.length ? i.status_changes.map(s => esc(s.stream) + " " + s.from + "→" + s.to).join(", ") : "none"}</b></li>
+  </ul></div>`;
+  html += `<div class="applybar">
+    <input type="text" id="note" placeholder="Change note for the audit trail (e.g. fix cost-01 ranking)" maxlength="300">
+    ${r.verdict === "WARN" ? '<label><input type="checkbox" id="ack"> I accept the warning above</label>' : ""}
+    <div><button class="btn ${r.verdict === "FAIL" ? "danger" : "primary"}" onclick="applyCand()" ${r.verdict === "FAIL" ? "" : ""}>
+      ${r.verdict === "FAIL" ? "Try to apply (will be refused)" : "Apply as v" + (CFG.version + 1)}</button></div></div>`;
+  $("bt").innerHTML = html;
+}
+
+async function applyCand() {
+  clearMsg();
+  const body = {...payload(), note: $("note").value || (CAND_LABEL ? "apply " + CAND_LABEL : ""),
+                acknowledge_warning: !!($("ack") && $("ack").checked)};
+  try {
+    const r = await api("/api/config/apply", body);
+    try { if ($("token").value) sessionStorage.setItem("fs_token", $("token").value); } catch (e) {}
+    stage("apply");
+    await boot();
+    flash(`Applied as v${r.version} (${r.fingerprint}). The cockpit now runs on it.`, true);
+    $("bt").innerHTML = `<div class="empty">v${r.version} is live. Probe it below, or roll back from the history.</div>`;
+    probe();
+  } catch (e) { flash(e.message, false); }
+}
+
+async function loadHistory() {
+  const d = await api("/api/config/history");
+  let html = '<table><thead><tr><th>Version</th><th>When (UTC)</th><th>Verdict</th><th>Change</th><th>Note</th><th></th></tr></thead><tbody>';
+  d.rows.forEach(r => {
+    const ch = (r.changes || []).map(c => `${esc(c.key)} ${esc(c.from)}→${esc(c.to)}`).join(", ") || "—";
+    const isActive = r.version === d.active_version;
+    html += `<tr><td style="font-family:var(--mono);color:var(--ink)">v${r.version} ${isActive ? '<span class="pill active">ACTIVE</span>' : ""}
+        <div class="sev">${esc(r.fingerprint)}</div></td>
+      <td style="font-family:var(--mono);font-size:.74rem">${esc(r.at.replace("T", " ").replace("Z", ""))}</td>
+      <td><span class="pill ${r.verdict}">${r.verdict}</span>${r.rollback_of ? `<div class="sev">to v${r.rollback_of}</div>` : ""}</td>
+      <td style="font-family:var(--mono);font-size:.72rem">${ch}</td>
+      <td>${esc(r.note || "")}<div class="sev">${esc(r.author || "")}</div></td>
+      <td>${isActive ? "" : `<button class="btn" onclick="rollback(${r.version})">Roll back to v${r.version}</button>`}</td></tr>`;
+  });
+  $("history").innerHTML = html + "</tbody></table>";
+}
+
+async function rollback(v) {
+  clearMsg();
+  try {
+    const r = await api("/api/config/rollback", {version: v, note: "rollback to v" + v});
+    stage("rb"); await boot();
+    flash(`Rolled back: v${r.version} restores v${v}'s config (${r.fingerprint}).`, true);
+    probe();
+  } catch (e) { flash(e.message, false); }
+}
+
+async function probe() {
+  const q = $("probe-q").value.trim(); if (!q) return;
+  $("probe-out").innerHTML = '<span class="spin"></span>';
+  try {
+    const a = await api("/api/ask", {question: q});
+    $("probe-out").innerHTML = esc(a.answer).replace(/\[(FACT-\d+)\]/g, '<span style="color:var(--signal);font-family:var(--mono);font-size:.74rem">[$1]</span>') +
+      `<div class="ev">evidence: ${a.evidence.map(e => esc(e.id) + " " + esc(e.source)).join(" · ") || "none"} · active v${CFG.version}</div>`;
+  } catch (e) { $("probe-out").textContent = e.message; }
+}
+
+boot().catch(e => { $("app").innerHTML = '<div class="disabled-note">Control plane unavailable: ' + esc(e.message) + "</div>"; });
+</script>
+</body>
+</html>

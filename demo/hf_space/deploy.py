@@ -4,7 +4,7 @@ Deploy FinSight to a Hugging Face Space (Docker SDK).
     HF_TOKEN=hf_... python demo/hf_space/deploy.py --space <user>/finsight
     python demo/hf_space/deploy.py --space <user>/finsight --dry-run   # stage only
 
-Uploads only what the container needs (Dockerfile, src/, api/, requirements,
+Uploads only what the container needs (Dockerfile, src/, api/, config/, evals/golden.json, requirements,
 licence) plus the Space README with its YAML header. Stale files under src/
 and api/ are removed, so the Space runs exactly this repo's code. Secrets (ANTHROPIC_API_KEY) are never uploaded; set them in the
 Space settings.
@@ -21,11 +21,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 APP_FILES = ["Dockerfile", ".dockerignore", "requirements.txt", "LICENSE"]
-APP_DIRS = ["src", "api"]
+APP_DIRS = ["src", "api", "config"]
+APP_EXTRA = ["evals/golden.json"]
 IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache")
 
 # Space variables (not secrets): a public endpoint gets a per-client ask limit.
-SPACE_VARIABLES = {"FINSIGHT_ASK_PER_MIN": "20"}
+# The config control plane stays off on a public Space.
+SPACE_VARIABLES = {"FINSIGHT_ASK_PER_MIN": "20", "FINSIGHT_CONFIG_UI": "0"}
 
 
 def stage(dest: Path) -> list[str]:
@@ -33,6 +35,9 @@ def stage(dest: Path) -> list[str]:
         shutil.copy(ROOT / f, dest / f)
     for d in APP_DIRS:
         shutil.copytree(ROOT / d, dest / d, ignore=IGNORE)
+    for f in APP_EXTRA:
+        (dest / f).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / f, dest / f)
     shutil.copy(HERE / "README.md", dest / "README.md")
     return sorted(str(p.relative_to(dest)) for p in dest.rglob("*") if p.is_file())
 
@@ -64,7 +69,7 @@ def main() -> None:
         api.upload_folder(
             repo_id=args.space, repo_type="space", folder_path=tmp,
             commit_message="Deploy FinSight from GitHub",
-            delete_patterns=["src/**", "api/**"],   # drop stale app files; keep .gitattributes
+            delete_patterns=["src/**", "api/**", "config/**", "evals/**"],   # drop stale app files; keep .gitattributes
         )
         print(f"deployed -> https://huggingface.co/spaces/{args.space}")
 

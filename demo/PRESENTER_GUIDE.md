@@ -27,7 +27,7 @@ If anything fails, run `./demo/demo.sh --stop`, then `./demo/demo.sh --offline`.
 
 | # | Show | Say (the one-liner) | Expected on screen |
 |---|---|---|---|
-| 1 | Header + KPI strip | "One screen: run-rate, anomalies, capacity alerts." | **$4.97M** · **51** anomalies ($4,734 excess) · **1** capacity alert · 91 · 167 |
+| 1 | Header + KPI strip | "One screen: run-rate, anomalies, capacity alerts." | **$4.97M** · **51** anomalies ($4,734 excess) · **1** capacity alert · 51 · 167 |
 | 2 | Capacity table | "Worst-first. One stream is already over the 80% line." | **Assist / us-east-1 · 81.6% · CRITICAL · now** |
 | 3 | Anomaly feed (hover a row) | "Each spike is scored against its own robust baseline, with a suspected cause." | top row **06-22 EKS-Compute us-east-1 +$562** |
 | 4 | Forecast chart | "45 days forward, with an honest uncertainty band." | tag shows **MAPE 1.2%** |

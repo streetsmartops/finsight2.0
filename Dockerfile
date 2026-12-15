@@ -1,12 +1,14 @@
 # FinSight — executive cockpit container
 # Build:  docker build -t finsight .
-# Run:    docker run -p 8000:8000 [-e ANTHROPIC_API_KEY=sk-...] finsight
+# Run:    docker run -p 8000:8000 [-e ANTHROPIC_API_KEY=sk-...] [-e FINSIGHT_CONFIG_UI=1] finsight
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app/src \
-    PORT=8000
+    PORT=8000 \
+    FINSIGHT_CONFIG_UI=0 \
+    FINSIGHT_CONFIG_DIR=/app/var/config
 
 WORKDIR /app
 
@@ -18,8 +20,13 @@ RUN pip install --no-cache-dir \
 
 COPY src ./src
 COPY api ./api
+# Config baseline + scenarios and the golden questions the backtests replay.
+COPY config ./config
+COPY evals/golden.json ./evals/golden.json
 
-RUN useradd --create-home finsight
+# The control plane is off in the image (public deploys); docker-compose turns
+# it on for local demos. Its version history lives in /app/var/config.
+RUN useradd --create-home finsight && mkdir -p /app/var/config && chown -R finsight /app/var
 USER finsight
 
 EXPOSE 8000

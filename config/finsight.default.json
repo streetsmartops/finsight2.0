@@ -1,0 +1,19 @@
+{
+  "_description": "Committed baseline. Reproduces FinSight's original behaviour exactly. Runtime changes go through the control plane and are stored in FINSIGHT_CONFIG_DIR (default var/config), never here.",
+  "capacity_threshold_pct": 80.0,
+  "forecast_horizon_days": 45,
+  "warning_window_days": 30,
+  "anomaly_window_days": 21,
+  "anomaly_z_threshold": 4.0,
+  "retrieval_min_score": 0.04,
+  "retrieval_top_k": 6,
+  "dimension_boost": 0.15,
+  "anomaly_intent_weight": 0.25,
+  "flags": {
+    "llm_composer": true,
+    "citation_verification": true,
+    "risk_status_boost": true,
+    "anomaly_intent_boost": false,
+    "action_cues": true
+  }
+}

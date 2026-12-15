@@ -1,0 +1,5 @@
+{
+  "_description": "Turn on the anomaly-intent boost so 'why did spend spike?' questions rank cost-anomaly facts first. Fixes golden case cost-01.",
+  "_expect": "PASS",
+  "flags": {"anomaly_intent_boost": true}
+}

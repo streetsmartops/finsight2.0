@@ -1,0 +1,5 @@
+{
+  "_description": "Lower the anomaly z threshold from 4 to 3 to catch smaller spikes. Recall cannot rise (already 100%) but alert noise grows.",
+  "_expect": "WARN",
+  "anomaly_z_threshold": 3.0
+}

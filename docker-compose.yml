@@ -15,26 +15,12 @@ services:
     environment:
       # Empty -> deterministic template mode (no network needed).
       ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      # Local demo: config control plane on at /config. Set a token to guard writes.
+      FINSIGHT_CONFIG_UI: "${FINSIGHT_CONFIG_UI:-1}"
+      FINSIGHT_ADMIN_TOKEN: "${FINSIGHT_ADMIN_TOKEN:-}"
+    volumes:
+      # Config version history survives container restarts.
+      - finsight-config:/app/var/config
     restart: unless-stopped
 
-  demo:
-    build: {context: ., dockerfile: Dockerfile.app}
-    profiles: [demo]
-    environment:
-      APP_MODE: demo
-    ports: ["127.0.0.1:8100:8100"]
-    volumes: ["demo-data:/data"]
 
-  live:
-    build: {context: ., dockerfile: Dockerfile.app}
-    profiles: [live]
-    env_file: [{path: .env, required: false}]
-    environment:
-      APP_MODE: live
-      DATABASE_PATH: /data/finsight-live.db
-    ports: ["127.0.0.1:8100:8100"]
-    volumes: ["live-data:/data"]
-
-volumes:
-  demo-data:
-  live-data:

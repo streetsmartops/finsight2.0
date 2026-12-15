@@ -82,6 +82,7 @@ class Forecast:
     already_breached: bool = False
     current_value: Optional[float] = None
     unit: str = ""
+    warning_days: int = 30            # breach inside this window -> WARNING
 
     @property
     def status(self) -> str:
@@ -91,7 +92,7 @@ class Forecast:
         if self.already_breached:
             return "CRITICAL"
         if self.breach_date is not None and self.breach_in_days is not None:
-            return "WARNING" if self.breach_in_days <= 30 else "WATCH"
+            return "WARNING" if self.breach_in_days <= self.warning_days else "WATCH"
         return "HEALTHY"
 
     def summary(self) -> str:
@@ -228,6 +229,7 @@ def forecast_capacity(
     region: str,
     horizon: int = 45,
     threshold_pct: float = 80.0,
+    warning_days: int = 30,
 ) -> Forecast:
     """Will <product>/<region> breach the utilization headroom threshold?"""
     sub = (
@@ -235,7 +237,7 @@ def forecast_capacity(
         .groupby("date", as_index=False)["utilization_pct"]
         .mean()
     )
-    return CapacityMngtApp(alpha=2.0).forecast(
+    fc = CapacityMngtApp(alpha=2.0).forecast(
         sub,
         "utilization_pct",
         horizon=horizon,
@@ -243,6 +245,8 @@ def forecast_capacity(
         unit="%",
         metric_name=f"{product} / {region} utilization",
     )
+    fc.warning_days = warning_days
+    return fc
 
 
 def forecast_cost(

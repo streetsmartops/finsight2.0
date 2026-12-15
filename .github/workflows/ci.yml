@@ -26,9 +26,7 @@ jobs:
         run: PYTHONPATH=src pytest tests -v
       - name: Evals (golden questions; fails on any unexpected regression)
         run: python evals/run_evals.py --strict --report "$RUNNER_TEMP/REPORT.md"
-      - name: App web pages
-        working-directory: frontend
-        run: npm ci && npm run lint && npm test && npm run build
+
       - name: Static demo builds
         run: python demo/static/build.py --out site
       - name: Hugging Face Space stages

@@ -64,6 +64,12 @@ def export_index(rag) -> dict:
 
 
 def build(out: Path) -> None:
+    import os
+    import tempfile
+    # Snapshot the committed baseline config, never whatever a local control
+    # plane has applied, and leave the control plane out of the static site.
+    os.environ["FINSIGHT_CONFIG_UI"] = "0"
+    os.environ["FINSIGHT_CONFIG_DIR"] = tempfile.mkdtemp(prefix="finsight-static-config-")
     from fastapi.testclient import TestClient
     import api.main as app_module
 

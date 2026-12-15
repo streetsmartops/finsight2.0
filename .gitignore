@@ -12,8 +12,4 @@ demo/video/out/
 .demo-server.log
 .demo-server.pid
 site/
-node_modules/
-frontend/dist/
-var/
-*.db
-*.db-*
+

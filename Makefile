@@ -2,11 +2,6 @@
 PORT ?= 8000
 export PYTHONPATH := $(CURDIR)/src
 
-APP_PORT ?= 8100
-BIN := $(CURDIR)/.venv/bin
-
-.PHONY: setup app sync check help install test evals run demo demo-offline demo-docker stop smoke docker video video-voiced static-demo space-dry-run
-
 help:          ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[36m%-13s\033[0m %s\n", $$1, $$2}'
 
@@ -35,7 +30,7 @@ test:          ## run the test suite (engines, grounding contract, parity)
 evals:         ## score RAG against evals/golden.json, write evals/REPORT.md
 	python evals/run_evals.py --strict
 
-run:           ## run the sample cockpit in the foreground with reload
+
 	uvicorn api.main:app --reload --port $(PORT)
 
 demo:          ## one-command live demo (venv, tests, server, smoke test)
