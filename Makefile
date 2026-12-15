@@ -2,7 +2,7 @@
 PORT ?= 8000
 export PYTHONPATH := $(CURDIR)/src
 
-.PHONY: help install test evals run demo demo-offline demo-docker stop smoke docker video video-voiced static-demo space-dry-run
+.PHONY: help install test evals backtest showcase showcase-live tour run demo demo-offline demo-docker stop smoke docker video video-voiced static-demo space-dry-run
 
 help:          ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[36m%-13s\033[0m %s\n", $$1, $$2}'
@@ -15,6 +15,18 @@ test:          ## run the test suite (engines, grounding contract, parity)
 
 evals:         ## score RAG against evals/golden.json, write evals/REPORT.md
 	python evals/run_evals.py --strict
+
+backtest:      ## backtest every config scenario, write docs/backtest/BACKTEST_REPORT.md
+	python -m finsight.backtest --all --check-expectations --report docs/backtest/BACKTEST_REPORT.md
+
+showcase:      ## localhost interview showcase: fresh config, server, backtests, guided tour
+	./demo/showcase/showcase.sh
+
+showcase-live: ## same, pausing between tour acts so you can present over it
+	./demo/showcase/showcase.sh --pause
+
+tour:          ## re-run only the guided tour against a running showcase server
+	python demo/showcase/tour.py --url http://localhost:$(PORT)
 
 run:           ## run the cockpit in the foreground with reload
 	uvicorn api.main:app --reload --port $(PORT)

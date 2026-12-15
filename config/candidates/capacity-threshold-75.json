@@ -1,0 +1,5 @@
+{
+  "_expect": "PASS",
+  "_description": "Policy change: alert at 75% utilisation instead of 80% to buy more lead time for the Assist go-live.",
+  "capacity_threshold_pct": 75.0
+}

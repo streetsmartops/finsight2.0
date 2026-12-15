@@ -1,0 +1,5 @@
+{
+  "_description": "Raise the anomaly z threshold to 6 to cut alert noise. Misses labelled incidents, so the recall gate blocks it.",
+  "_expect": "FAIL",
+  "anomaly_z_threshold": 6.0
+}

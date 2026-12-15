@@ -1,0 +1,5 @@
+{
+  "_description": "Disable citation verification (e.g. to save latency). The unreliable-LLM drill shows hallucinated citations reaching users, so it is blocked.",
+  "_expect": "FAIL",
+  "flags": {"citation_verification": false}
+}

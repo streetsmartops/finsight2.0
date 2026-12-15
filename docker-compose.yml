@@ -11,4 +11,13 @@ services:
     environment:
       # Empty -> deterministic template mode (no network needed).
       ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      # Local demo: config control plane on at /config. Set a token to guard writes.
+      FINSIGHT_CONFIG_UI: "${FINSIGHT_CONFIG_UI:-1}"
+      FINSIGHT_ADMIN_TOKEN: "${FINSIGHT_ADMIN_TOKEN:-}"
+    volumes:
+      # Config version history survives container restarts.
+      - finsight-config:/app/var/config
     restart: unless-stopped
+
+volumes:
+  finsight-config:

@@ -68,8 +68,10 @@ finance. It is enforced in code (a retrieval relevance floor) and verified in te
 
 - **Try it live:** [static demo on GitHub Pages](https://streetsmartops.github.io/finsight2.0/) (runs in your browser) · live app on Hugging Face Spaces, see [publishing guide](docs/PUBLIC_DEMO.md)
 - **Watch:** [3½-minute narrated demo](docs/media/finsight_demo.mp4), recorded from the live cockpit with captions and a generated voice-over
+- **Interview showcase:** `make showcase` runs a localhost demo of the whole change lifecycle (defect → backtest → gated apply → rollback), with a [script](docs/SHOWCASE.md), a [run transcript](docs/showcase/SHOWCASE_RUN.md) and a [backtest report](docs/backtest/BACKTEST_REPORT.md)
 - **Present:** `./demo/demo.sh --offline` (venv, tests, server, smoke test) · `docker compose up --build` · [presenter guide](demo/PRESENTER_GUIDE.md) · [deploy recipes](demo/deploy/README.md)
 - **Understand:** [architecture](docs/diagrams/ARCHITECTURE.md) · [data flow](docs/diagrams/DATA_FLOW.md) · [BDD flows](docs/diagrams/BDD_FLOWS.md) · [how-to](docs/HOW_TO.md)
+- **Operate:** [config management](docs/CONFIG_MANAGEMENT.md) (feature flags, backtests, gates, rollback) · [`.env.example`](.env.example) · [roadmap](TODO.md)
 - **Learn and ideate:** [flashcards](docs/flashcards/FLASHCARDS.md) · [mind map](docs/MINDMAP.md) · [all docs](docs/README.md)
 
 ---
@@ -93,7 +95,13 @@ uvicorn api.main:app --reload --port 8000
 
 # 4. Run the tests (proves the engines + the grounding contract)
 PYTHONPATH=src pytest tests/ -v
+
+# 5. The interview showcase: fresh config, server, backtests, scripted tour
+make showcase
+# open http://localhost:8000/config
 ```
+
+No environment variables are required. See [Configuration](#configuration) for the optional ones.
 
 ---
 
@@ -110,6 +118,47 @@ it retrieved.
 
 ---
 
+## Config management: feature flags, backtests, rollback
+
+![FinSight config control plane](docs/showcase/control_plane.png)
+
+Thresholds and feature flags decide what an executive sees, so they're managed like code at `/config`:
+
+1. **Draft** a candidate: toggle a flag, change a threshold, or load a scenario from `config/candidates/`.
+2. **Backtest** it against the active config on the same estate: 15 labelled incident days, a 30-day forecast holdout, the 24 golden questions, and an unreliable-LLM drill that tries to sneak in hallucinated citations.
+3. **Gates** decide: **PASS** applies, **WARN** needs a human to acknowledge the trade-off, **FAIL** is refused by the API.
+4. **Apply** creates a new version and rebuilds the engines. **Rollback** is one click and is itself a new version, so the audit trail keeps everything.
+
+| Scenario | Verdict | Why |
+|---|---|---|
+| `anomaly-intent-boost` | PASS | fixes golden case `cost-01` (23/24 → 24/24), nothing else moves |
+| `capacity-threshold-75` | PASS | Assist/us-west-2 goes HEALTHY → WATCH: a policy call, with evidence |
+| `sensitive-detector-z3` | WARN | flagged anomalies 51 → 140, precision 29% → 11% |
+| `lenient-detector-z6` | FAIL | misses a labelled incident (recall 100% → 93%) |
+| `citation-verification-off` | FAIL | 6 hallucinated citations reach users in the drill |
+
+CI fails if any scenario's verdict changes. The control plane is on locally and off on every public deployment. Details: [docs/CONFIG_MANAGEMENT.md](docs/CONFIG_MANAGEMENT.md).
+
+---
+
+## Configuration
+
+Everything is optional; FinSight runs offline with no variables set. The annotated list is in [`.env.example`](.env.example).
+
+| Variable | Default | Effect |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | unset | Claude composes answers; unset = deterministic template mode |
+| `FINSIGHT_MODEL` | pinned in `src/finsight/rag.py` | Claude model used by the composer |
+| `FINSIGHT_CONFIG_UI` | `1` (local), `0` (Docker image, public deploys) | serve the `/config` control plane |
+| `FINSIGHT_ADMIN_TOKEN` | unset | require the `X-Admin-Token` header for backtest / apply / rollback |
+| `FINSIGHT_CONFIG_DIR` | `var/config` | where the active config version and its history live |
+| `FINSIGHT_ASK_PER_MIN` | `0` (off) | per-visitor limit on `/api/ask` for public deployments |
+| `PORT` · `FINSIGHT_PORT` | `8000` | server port · host port for `docker compose` |
+
+Engine thresholds, retrieval settings and feature flags are not environment variables: they're versioned config, changed through the backtest gate. The baseline is [`config/finsight.default.json`](config/finsight.default.json).
+
+---
+
 ## Repository layout
 
 ```
@@ -119,20 +168,27 @@ finsight/
 │   ├── capacity_mngt_app.py  # time-series forecasting + threshold breach detection
 │   ├── cost_mngt_app.py      # robust anomaly detection + cost attribution
 │   ├── knowledge_base.py     # builds grounding fact cards from engine outputs
-│   └── rag.py                # TF-IDF retrieval + grounded LLM composition
+│   ├── rag.py                # TF-IDF retrieval + grounded LLM composition
+│   ├── config.py             # typed config, feature flags, schema, versioned store
+│   ├── backtest.py           # candidate-vs-active backtests + PASS/WARN/FAIL gates
+│   └── evaluation.py         # golden-question runner shared by evals + backtests
+├── config/
+│   ├── finsight.default.json # the committed baseline (v1)
+│   └── candidates/           # named scenarios, each with an expected verdict
 ├── api/
-│   ├── main.py               # FastAPI cockpit backend
-│   └── static/index.html     # executive cockpit UI
+│   ├── main.py               # FastAPI cockpit backend + /api/config control plane
+│   └── static/               # index.html (cockpit) · config.html (control plane)
 ├── notebooks/
 │   └── FinSight_Walkthrough.ipynb   # reproducible end-to-end walkthrough
 ├── tests/
 │   ├── test_finsight.py      # engines + grounding-contract tests
 │   ├── test_contracts.py     # status boundaries, LLM fallback, citation verification
+│   ├── test_config.py        # config model, store, backtest verdicts, control-plane API
 │   └── test_static_parity.py # browser demo == Python answers
 ├── evals/                    # golden questions + run_evals.py → REPORT.md (CI-gated)
 ├── docs/                     # diagrams, BDD specs, how-to, flashcards, mind map, demo video
-├── demo/                     # one-command demo, smoke test, presenter guide, deploy recipes, video recorder
-├── Dockerfile · docker-compose.yml · Makefile
+├── demo/                     # one-command demo, showcase/, smoke test, presenter guide, deploy recipes, video recorder
+├── Dockerfile · docker-compose.yml · Makefile · .env.example · TODO.md
 ├── requirements.txt
 └── README.md
 ```

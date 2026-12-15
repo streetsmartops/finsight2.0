@@ -20,6 +20,15 @@ Endpoints
     GET  /api/forecast/cost    -> estate daily-spend forecast (CapacityMngtApp)
     POST /api/ask              -> { question } -> grounded RAG answer + evidence
 
+    Control plane (feature-flagged by FINSIGHT_CONFIG_UI, see docs/CONFIG_MANAGEMENT.md)
+    GET  /config               -> the control-plane UI
+    GET  /api/config           -> active config, version, schema, flags
+    GET  /api/config/history   -> append-only version history
+    GET  /api/config/candidates-> named scenarios from config/candidates/
+    POST /api/config/backtest  -> candidate vs active, gates + verdict
+    POST /api/config/apply     -> apply a backtested candidate (FAIL is refused)
+    POST /api/config/rollback  -> re-apply an earlier version
+
 The data + engines are built once at startup and cached in app state, so the
 cockpit is responsive. Everything is deterministic given the seed.
 """
@@ -29,6 +38,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from typing import Any, Optional
 
 import time
 from collections import defaultdict, deque
@@ -49,8 +59,16 @@ from finsight import (                       # noqa: E402
     forecast_cost,
     forecast_capacity,
     CostMngtApp,
-    build_corpus,
     FinSightRAG,
+)
+from finsight import backtest as bt         # noqa: E402
+from finsight.config import (               # noqa: E402
+    SCHEMA,
+    ConfigError,
+    ConfigStore,
+    FinSightConfig,
+    diff,
+    list_candidates,
 )
 
 app = FastAPI(title="FinSight Executive Cockpit", version="1.0.0")
@@ -74,13 +92,50 @@ class State:
     util = None
     cards = None
     rag = None
+    store: ConfigStore = None
+    config: FinSightConfig = None
+    version: int = 0
+    backtests: dict = {}     # candidate fingerprint -> last backtest result
+
+
+def _env_on(name: str, default: str = "1") -> bool:
+    return os.environ.get(name, default).strip().lower() not in ("0", "false", "no", "off", "")
+
+
+# The control plane is on for local demos and off on the public deployments
+# (Hugging Face Space, Render, Fly set FINSIGHT_CONFIG_UI=0).
+CONFIG_UI = _env_on("FINSIGHT_CONFIG_UI")
+ADMIN_TOKEN = os.environ.get("FINSIGHT_ADMIN_TOKEN", "")
+
+
+def _activate(cfg: FinSightConfig, version: int) -> None:
+    """Rebuild the knowledge base + RAG under a config. Engines read State.config."""
+    State.config, State.version = cfg, version
+    State.rag = FinSightRAG(State.cost, State.util, config=cfg)
+    State.cards = State.rag.cards
 
 
 @app.on_event("startup")
 def _bootstrap() -> None:
     State.cost, State.util = generate()
-    State.cards = build_corpus(State.cost, State.util)
-    State.rag = FinSightRAG(cards=State.cards)
+    State.store = ConfigStore()
+    entry = State.store.active_entry()
+    _activate(State.store.active(), entry["version"])
+
+
+def _cfg() -> FinSightConfig:
+    return State.config
+
+
+def _forecast(prod: str, region: str):
+    c = _cfg()
+    return forecast_capacity(State.util, prod, region, horizon=c.forecast_horizon_days,
+                             threshold_pct=c.capacity_threshold_pct, warning_days=c.warning_window_days)
+
+
+def _detector() -> CostMngtApp:
+    c = _cfg()
+    return CostMngtApp(window=c.anomaly_window_days, z_threshold=c.anomaly_z_threshold)
 
 
 # --------------------------------------------------------------------------- #
@@ -125,6 +180,10 @@ def health() -> dict:
         "status": "ok",
         "llm_configured": bool(os.environ.get("ANTHROPIC_API_KEY")),
         "facts_indexed": len(State.cards or []),
+        "config_version": State.version,
+        "config_fingerprint": _cfg().fingerprint() if State.config else None,
+        "flags": dict(_cfg().flags) if State.config else {},
+        "config_ui": CONFIG_UI,
     }
 
 
@@ -134,7 +193,7 @@ def overview() -> dict:
     ann = annualized_spend(cost)
     latest = float(cost.groupby("date")["cost_usd"].sum().iloc[-1])
 
-    anomalies = CostMngtApp(z_threshold=4.0).detect(cost)
+    anomalies = _detector().detect(cost)
     n_anom = int(len(anomalies))
     excess = float(anomalies["excess_usd"].sum()) if n_anom else 0.0
 
@@ -142,14 +201,14 @@ def overview() -> dict:
     statuses = {"CRITICAL": 0, "WARNING": 0, "WATCH": 0, "HEALTHY": 0}
     for prod in sorted(cost["product"].unique()):
         for region in sorted(cost["region"].unique()):
-            fc = forecast_capacity(State.util, prod, region)
+            fc = _forecast(prod, region)
             statuses[fc.status] = statuses.get(fc.status, 0) + 1
 
     return {
         "annualized_spend_usd": round(ann, 0),
         "latest_daily_usd": round(latest, 0),
         "deployments": 167,
-        "team_size": 91,
+        "team_size": 51,
         "anomalies_detected": n_anom,
         "anomaly_excess_usd": round(excess, 0),
         "capacity_statuses": statuses,
@@ -161,7 +220,7 @@ def capacity() -> dict:
     rows = []
     for prod in sorted(State.cost["product"].unique()):
         for region in sorted(State.cost["region"].unique()):
-            fc = forecast_capacity(State.util, prod, region)
+            fc = _forecast(prod, region)
             rows.append({
                 "product": prod,
                 "region": region,
@@ -173,18 +232,19 @@ def capacity() -> dict:
     # Sort worst-first
     rank = {"CRITICAL": 0, "WARNING": 1, "WATCH": 2, "HEALTHY": 3}
     rows.sort(key=lambda r: (rank.get(r["status"], 9), -r["current_util_pct"]))
-    return {"rows": rows}
+    return {"rows": rows, "threshold_pct": _cfg().capacity_threshold_pct,
+            "horizon_days": _cfg().forecast_horizon_days}
 
 
 @app.get("/api/anomalies")
 def anomalies() -> dict:
-    an = CostMngtApp(z_threshold=4.0).detect(State.cost)
+    an = _detector().detect(State.cost)
     return {"rows": an.head(15).to_dict(orient="records")}
 
 
 @app.get("/api/forecast/cost")
 def forecast_cost_endpoint() -> dict:
-    fc = forecast_cost(State.cost, horizon=45)
+    fc = forecast_cost(State.cost, horizon=_cfg().forecast_horizon_days)
     hist = fc.history.copy()
     hist["date"] = hist["date"].dt.strftime("%Y-%m-%d")
     fut = fc.forecast.copy()
@@ -201,6 +261,163 @@ def ask(req: AskRequest, request: Request) -> dict:
     _rate_limit(request)
     ans = State.rag.ask(req.question)
     return ans.to_dict()
+
+
+# --------------------------------------------------------------------------- #
+# Control plane: candidate -> backtest -> gate -> apply -> rollback
+# --------------------------------------------------------------------------- #
+
+class CandidateRequest(BaseModel):
+    scenario: Optional[str] = Field(None, description="name of a file in config/candidates/")
+    config: Optional[dict[str, Any]] = Field(None, description="params and/or flags, merged onto the active config")
+
+
+class ApplyRequest(CandidateRequest):
+    note: str = Field("", max_length=300)
+    author: str = Field("operator", max_length=60)
+    acknowledge_warning: bool = False
+
+
+class RollbackRequest(BaseModel):
+    version: int
+    note: str = Field("", max_length=300)
+    author: str = Field("operator", max_length=60)
+
+
+def _guard(request: Request, write: bool = False) -> None:
+    if not CONFIG_UI:
+        raise HTTPException(404, "The config control plane is disabled (FINSIGHT_CONFIG_UI=0).")
+    if write and ADMIN_TOKEN and request.headers.get("x-admin-token") != ADMIN_TOKEN:
+        raise HTTPException(401, "This control plane needs the X-Admin-Token header.")
+
+
+def _candidate(req: CandidateRequest) -> tuple[FinSightConfig, str]:
+    overrides: dict[str, Any] = {}
+    label = "custom"
+    if req.scenario:
+        match = [c for c in list_candidates() if c["name"] == req.scenario]
+        if not match:
+            raise HTTPException(404, f"No scenario named {req.scenario!r}.")
+        overrides = dict(match[0]["overrides"])
+        label = req.scenario
+    if req.config:
+        cfg_over = dict(req.config)
+        flags = {**overrides.get("flags", {}), **cfg_over.pop("flags", {})}
+        overrides = {**overrides, **cfg_over, "flags": flags}
+    try:
+        return _cfg().merged(overrides), label
+    except ConfigError as e:
+        raise HTTPException(422, str(e))
+
+
+def _slim(result: dict) -> dict:
+    """Drop bulky per-stream detail from a backtest before returning it."""
+    out = {k: v for k, v in result.items() if k not in ("active", "candidate")}
+    for side in ("active", "candidate"):
+        r = result[side]
+        out[side] = {
+            "fingerprint": r["fingerprint"],
+            "capacity": {k: v for k, v in r["capacity"].items() if k != "streams"},
+            "anomalies": r["anomalies"],
+            "rag": r["rag"],
+            "guardrail": r["guardrail"],
+        }
+    return out
+
+
+@app.get("/config")
+def config_page() -> FileResponse:
+    if not CONFIG_UI:
+        raise HTTPException(404, "Not found")
+    return FileResponse(str(STATIC_DIR / "config.html"))
+
+
+@app.get("/api/config")
+def get_config(request: Request) -> dict:
+    if not CONFIG_UI:
+        return {"ui_enabled": False}
+    entry = State.store.active_entry()
+    return {
+        "ui_enabled": True,
+        "write_requires_token": bool(ADMIN_TOKEN),
+        "version": entry["version"],
+        "fingerprint": entry["fingerprint"],
+        "applied_at": entry["at"],
+        "config": entry["config"],
+        "schema": SCHEMA,
+    }
+
+
+@app.get("/api/config/history")
+def config_history(request: Request) -> dict:
+    _guard(request)
+    rows = []
+    for e in reversed(State.store.history()):
+        rows.append({k: e.get(k) for k in ("version", "at", "fingerprint", "author", "note",
+                                             "verdict", "rollback_of")} | {
+            "changes": e.get("changes", []),
+        })
+    return {"active_version": State.version, "rows": rows}
+
+
+@app.get("/api/config/candidates")
+def config_candidates(request: Request) -> dict:
+    _guard(request)
+    return {"rows": [{k: c[k] for k in ("name", "description", "expect")} |
+                     {"changes": diff(_cfg(), _cfg().merged(c["overrides"]))}
+                     for c in list_candidates()]}
+
+
+@app.post("/api/config/backtest")
+def config_backtest(req: CandidateRequest, request: Request) -> dict:
+    _guard(request, write=True)
+    cand, label = _candidate(req)
+    result = bt.compare(_cfg(), cand)
+    result["label"] = label
+    State.backtests[cand.fingerprint()] = result
+    return _slim(result)
+
+
+@app.post("/api/config/apply")
+def config_apply(req: ApplyRequest, request: Request) -> dict:
+    _guard(request, write=True)
+    cand, label = _candidate(req)
+    fp = cand.fingerprint()
+    if fp == _cfg().fingerprint():
+        raise HTTPException(409, "That config is already active.")
+    res = State.backtests.get(fp)
+    if not res or res["active_fingerprint"] != _cfg().fingerprint():
+        raise HTTPException(409, "Backtest this candidate against the current active config before applying it.")
+    if res["verdict"] == "FAIL":
+        blocked = [g["name"] for g in res["gates"] if not g["ok"] and g["severity"] == "blocking"]
+        raise HTTPException(409, "Backtest FAILED, so the change is blocked: " + "; ".join(blocked))
+    if res["verdict"] == "WARN" and not req.acknowledge_warning:
+        raise HTTPException(409, "Backtest returned WARN. Re-send with acknowledge_warning=true to apply anyway.")
+    entry = State.store.apply(
+        cand, author=req.author, note=req.note or f"apply {label}", verdict=res["verdict"],
+        backtest={"verdict": res["verdict"], "against_version": State.version,
+                  "eval_pass": res["impact"]["eval_pass"]["candidate"]},
+    )
+    _activate(cand, entry["version"])
+    return {"version": entry["version"], "fingerprint": entry["fingerprint"], "verdict": res["verdict"],
+            "changes": entry["changes"]}
+
+
+@app.post("/api/config/rollback")
+def config_rollback(req: RollbackRequest, request: Request) -> dict:
+    _guard(request, write=True)
+    try:
+        target = State.store.version(req.version)
+    except KeyError:
+        raise HTTPException(404, f"No version {req.version}.")
+    cfg = FinSightConfig.from_dict(target["config"])
+    if cfg.fingerprint() == _cfg().fingerprint():
+        raise HTTPException(409, f"Version {req.version} is already what is running.")
+    entry = State.store.apply(cfg, author=req.author, note=req.note or f"rollback to v{req.version}",
+                              verdict="ROLLBACK", rollback_of=req.version)
+    _activate(cfg, entry["version"])
+    return {"version": entry["version"], "fingerprint": entry["fingerprint"], "rolled_back_to": req.version,
+            "changes": entry["changes"]}
 
 
 if __name__ == "__main__":

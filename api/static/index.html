@@ -206,6 +206,7 @@
   <div class="health">
     <span class="dot"></span>
     <span id="health-text">connecting…</span>
+    <a id="cfg-link" href="/config" style="display:none;margin-left:.8rem;border:1px solid var(--line);border-radius:6px;padding:.2rem .55rem">Control plane →</a>
   </div>
 </header>
 
@@ -286,12 +287,22 @@ async function boot() {
   try {
     const h = await j("/api/health");
     document.getElementById("health-text").textContent =
-      "operational · " + h.facts_indexed + " facts indexed";
+      "operational · " + h.facts_indexed + " facts indexed" +
+      (h.config_version ? " · config v" + h.config_version : "");
     const tag = document.getElementById("llm-tag");
     tag.innerHTML = h.llm_configured
       ? '<span class="llm-badge llm-on">LLM grounded</span>'
       : '<span class="llm-badge llm-off">template mode · set ANTHROPIC_API_KEY</span>';
   } catch(e){ document.getElementById("health-text").textContent = "api offline"; }
+
+  // Control-plane link: only where the API serves it (not on the static or public demos).
+  try {
+    const c = await j("/api/config");
+    if (c.ui_enabled) {
+      const a = document.getElementById("cfg-link");
+      a.style.display = ""; a.textContent = "Control plane · v" + c.version + " →";
+    }
+  } catch(e){}
 
   // chips
   const chips = document.getElementById("chips");
@@ -325,7 +336,8 @@ async function loadCapacity() {
     const top = d.rows.slice(0, 8);
     let html = "<table><thead><tr><th>Product</th><th>Region</th><th>Util</th><th>Status</th><th>Breach</th></tr></thead><tbody>";
     top.forEach(r => {
-      const col = r.current_util_pct >= 80 ? "var(--crit)" : r.current_util_pct >= 65 ? "var(--warn)" : "var(--signal)";
+      const th = d.threshold_pct || 80;
+      const col = r.current_util_pct >= th ? "var(--crit)" : r.current_util_pct >= th - 15 ? "var(--warn)" : "var(--signal)";
       const breach = r.status === "CRITICAL" ? "now" : (r.breach_in_days != null ? r.breach_in_days + "d" : "—");
       html += `<tr>
         <td style="color:var(--ink)">${r.product}</td>
@@ -362,7 +374,7 @@ async function loadAnomalies() {
 async function loadChart() {
   try {
     const d = await j("/api/forecast/cost");
-    document.getElementById("mape-tag").textContent = "Capacity-Mngt-App · 45-day · MAPE " + d.mape_pct + "%";
+    document.getElementById("mape-tag").textContent = "Capacity-Mngt-App · " + ((d.forecast || []).length || 45) + "-day · MAPE " + d.mape_pct + "%";
     drawChart(d);
   } catch(e){ document.getElementById("chart").innerHTML = '<div class="skeleton">unavailable</div>'; }
 }

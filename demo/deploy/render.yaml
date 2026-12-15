@@ -11,3 +11,5 @@ services:
     envVars:
       - key: ANTHROPIC_API_KEY   # leave empty for template mode
         sync: false
+      - key: FINSIGHT_CONFIG_UI  # control plane off on a public URL
+        value: "0"
