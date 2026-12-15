@@ -29,7 +29,7 @@ jobs:
         with:
           node-version: "20"
       - name: Install
-        run: pip install numpy pandas scikit-learn fastapi pydantic httpx pytest
+        run: pip install numpy pandas scikit-learn fastapi pydantic pydantic-settings httpx pytest
       - name: Tests (a broken engine or a JS/Python mismatch must not ship)
         run: PYTHONPATH=src pytest tests -q
       - name: Build static demo
