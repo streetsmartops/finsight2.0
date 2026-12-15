@@ -1,7 +1,10 @@
 # FinSight 2.0 — documentation and demo kit
 
+The first row is about the app. Everything else is about the sample site.
+
 | I want to… | Go to |
 |---|---|
+| **Link my own cost and capacity apps** | The app: [how to use it](app/HOW_TO.md) · [configuration](app/CONFIGURATION.md) · [runbook](app/RUNBOOK.md) · [how it decides](app/METHOD.md) |
 | **See it working in 3 minutes** | [Demo video](media/finsight_demo.mp4) (captions + generated voice-over) · [subtitles](media/finsight_demo.srt) · [narration script](media/narration.md) |
 | **Run the interview showcase** | `make showcase`, then the [showcase script](SHOWCASE.md) · [last run](showcase/SHOWCASE_RUN.md) |
 | **Change a threshold or flag safely** | [Config management](CONFIG_MANAGEMENT.md): flags, backtests, gates, rollback · [backtest report](backtest/BACKTEST_REPORT.md) |

@@ -57,7 +57,7 @@ if [[ -z "${SKIP_INSTALL:-}" ]]; then
   source .venv/bin/activate
   say "Installing dependencies"
   pip install -q --upgrade pip
-  pip install -q numpy pandas scikit-learn fastapi "uvicorn[standard]" pydantic anthropic pytest
+  pip install -q numpy pandas scikit-learn fastapi "uvicorn[standard]" pydantic pydantic-settings httpx anthropic pytest
 elif [[ -d .venv ]]; then
   # shellcheck disable=SC1091
   source .venv/bin/activate

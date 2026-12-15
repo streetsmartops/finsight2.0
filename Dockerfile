@@ -16,7 +16,7 @@ WORKDIR /app
 RUN pip install --no-cache-dir \
       "numpy>=1.24" "pandas>=2.0" "scikit-learn>=1.3" \
       "fastapi>=0.110" "uvicorn[standard]>=0.27" "pydantic>=2.0" \
-      "anthropic>=0.39"
+      "anthropic>=2.0"
 
 COPY src ./src
 COPY api ./api

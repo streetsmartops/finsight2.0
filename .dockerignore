@@ -10,3 +10,7 @@ deck
 docs
 demo/video/out
 *.pptx
+**/node_modules
+frontend/dist
+var
+tests

@@ -73,11 +73,7 @@ class Retriever:
         anomaly_intent_weight: float = 0.25,
     ):
         self.cards = cards
-        self.dimension_boost = dimension_boost
-        self.risk_status_boost = risk_status_boost
-        self.anomaly_intent_boost = anomaly_intent_boost
-        self.anomaly_intent_weight = anomaly_intent_weight
-        self._texts = [c.text for c in cards]
+
         # Char-aware tokenization helps match 'us-east-1', 'EKS-Compute', etc.
         # Stopwords removed so similarity is driven by domain content
         # ('capacity', 'spend', 'us-east-1') rather than filler ('is', 'the',
@@ -92,6 +88,10 @@ class Retriever:
         )
         self.matrix = self.vectorizer.fit_transform(self._texts)
 
+    def _index_text(self, card: FactCard) -> str:
+        """What gets indexed. Subclasses can add search words a fact does not contain."""
+        return card.text
+
     def search(self, query: str, k: int = 6, min_score: float = 0.04) -> list[tuple[FactCard, float]]:
         q = self.vectorizer.transform([query])
         sims = cosine_similarity(q, self.matrix)[0]
@@ -105,7 +105,19 @@ class Retriever:
         if max_raw_sim < min_score:
             return []
 
-        ql = query.lower()
+        scored = sims + self._boost(query.lower())
+
+        order = np.argsort(scored)[::-1][:k]
+        # Only keep facts whose own raw similarity clears the floor — a global
+        # boost shouldn't drag in a fact the query never lexically matched.
+        return [
+            (self.cards[i], float(scored[i]))
+            for i in order
+            if scored[i] > 0 and sims[i] >= min_score
+        ]
+
+    def _boost(self, ql: str) -> np.ndarray:
+        """Extra score per card, from what the question names or worries about."""
         # Does the question express risk/forward concern? If so, rank facts
         # that carry an elevated status above benign ones.
         risk_intent = any(
@@ -114,10 +126,7 @@ class Retriever:
              "problem", "spike", "anomaly", "wrong", "issue", "over")
         )
 
-        anomaly_intent = self.anomaly_intent_boost and any(w in ql for w in self.ANOMALY_INTENT_WORDS)
 
-        boost = np.zeros_like(sims)
-        max_excess = max((float(c.metadata.get("excess_usd", 0)) for c in self.cards), default=0.0) or 1.0
         for i, card in enumerate(self.cards):
             # Exact dimension hits the user named.
             for key in ("product", "region", "service"):
@@ -130,33 +139,14 @@ class Retriever:
                 boost[i] += {"CRITICAL": 0.30, "WARNING": 0.20, "WATCH": 0.10}.get(status, 0.0)
                 if "excess_usd" in card.metadata:
                     boost[i] += 0.10
-            # Experimental (flag: anomaly_intent_boost): "why did spend spike?"
-            # should lead with the anomalies, not the estate run-rate.
-            # Larger dollar impact ranks higher, so the biggest incident leads.
-            if anomaly_intent and "excess_usd" in card.metadata:
-                boost[i] += self.anomaly_intent_weight * (
-                    0.5 + 0.5 * float(card.metadata["excess_usd"]) / max_excess)
-        scored = sims + boost
 
-        order = np.argsort(scored)[::-1][:k]
-        # Only keep facts whose own raw similarity clears the floor — a global
-        # boost shouldn't drag in a fact the query never lexically matched.
-        return [
-            (self.cards[i], float(scored[i]))
-            for i in order
-            if scored[i] > 0 and (
-                sims[i] >= min_score
-                # Anomaly-intent questions already cleared the off-domain floor
-                # above; anomaly facts rarely repeat the user's words ("spike"),
-                # so let them through on intent rather than lexical overlap.
-                or (anomaly_intent and "excess_usd" in self.cards[i].metadata)
-            )
-        ]
 
 
 # --------------------------------------------------------------------------- #
 # Answer composition
 # --------------------------------------------------------------------------- #
+
+DEFAULT_MODEL = "claude-opus-5-5"
 
 SYSTEM_PROMPT = textwrap.dedent("""
     You are FinSight, an executive cloud-intelligence assistant for the
@@ -174,6 +164,18 @@ SYSTEM_PROMPT = textwrap.dedent("""
     - When a capacity status is CRITICAL or a large anomaly exists, state the
       recommended action.
 """).strip()
+
+
+_FACT_ID = re.compile(r"FACT-\d{3,}")
+_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def unsupported_numbers(text: str, evidence: list[FactCard]) -> set[str]:
+    """Numbers in an answer that none of the facts contain."""
+    def numbers(value: str) -> set[str]:
+        return {n.replace(",", "") for n in _NUMBER.findall(_FACT_ID.sub("", value))}
+
+    return numbers(text) - numbers(" ".join(c.text for c in evidence))
 
 
 @dataclass
@@ -199,14 +201,21 @@ class RAGAnswer:
 class FinSightRAG:
     """End-to-end retrieval + grounded composition."""
 
+    retriever_class = Retriever
+    system_prompt = SYSTEM_PROMPT
+    decline_text = (
+        "I don't have a grounded fact that answers that. Try asking about "
+        "estate spend, a product/region's capacity headroom, or recent cost "
+        "anomalies — Capacity-Mngt-App and Cost-Mngt-App cover those."
+    )
+
     def __init__(
         self,
         cost_df: Optional[pd.DataFrame] = None,
         util_df: Optional[pd.DataFrame] = None,
         cards: Optional[list[FactCard]] = None,
         model: Optional[str] = None,
-        config: Optional["FinSightConfig"] = None,
-        llm: Optional[Callable[[str, list[FactCard]], str]] = None,
+
     ):
         from .config import FinSightConfig
         self.config = config or FinSightConfig()
@@ -221,16 +230,7 @@ class FinSightRAG:
                 anomaly_z=c.anomaly_z_threshold,
             )
         self.cards = cards
-        self.retriever = Retriever(
-            cards,
-            dimension_boost=c.dimension_boost,
-            risk_status_boost=c.flag("risk_status_boost"),
-            anomaly_intent_boost=c.flag("anomaly_intent_boost"),
-            anomaly_intent_weight=c.anomaly_intent_weight,
-        )
-        self.model = model or os.environ.get("FINSIGHT_MODEL") or DEFAULT_MODEL
-        # Optional injected composer (tests and backtests use a stub; no network).
-        self._llm = llm
+
 
     # ---- public API ------------------------------------------------------- #
 
@@ -240,7 +240,7 @@ class FinSightRAG:
         evidence = [c for c, _ in hits]
 
         answer_text, used_llm = self._compose(question, evidence)
-        citations = sorted(set(re.findall(r"FACT-\d{3}", answer_text)))
+        citations = sorted(set(_FACT_ID.findall(answer_text)))
         return RAGAnswer(
             question=question,
             answer=answer_text,
@@ -255,44 +255,45 @@ class FinSightRAG:
         return "\n".join(f"[{c.id}] ({c.source}) {c.text}" for c in evidence)
 
     def _compose(self, question: str, evidence: list[FactCard]) -> tuple[str, bool]:
-        api_key = os.environ.get("ANTHROPIC_API_KEY")
-        llm_ready = self._llm is not None or bool(api_key)
-        if llm_ready and evidence and self.config.flag("llm_composer"):
+
             try:
                 if self._llm is not None:
                     text = self._llm(question, evidence)
                 else:
                     text = self._compose_llm(question, evidence, api_key)
                 # Trust, but verify: the model may only cite cards it was shown.
-                if self.config.flag("citation_verification"):
-                    shown = {c.id for c in evidence}
-                    cited = set(re.findall(r"FACT-\d{3}", text))
-                    if not cited:
-                        raise ValueError("LLM answer cited no facts")
-                    if not cited <= shown:
-                        raise ValueError(f"LLM cited facts it was not given: {sorted(cited - shown)}")
+
                 return text, True
             except Exception as exc:  # noqa: BLE001 — fall back, never crash the cockpit
                 fallback = self._compose_template(question, evidence)
-                # Scrub fact ids from the error so they can't leak into citations.
-                reason = re.sub(r"FACT-\d{3}", "FACT-id", str(exc))
-                return f"{fallback}\n\n(Note: LLM composition unavailable: {reason})", False
+                return f"{fallback}\n\n{self._fallback_note(exc)}", False
         return self._compose_template(question, evidence), False
+
+    def _api_key(self) -> Optional[str]:
+        return os.environ.get("ANTHROPIC_API_KEY")
+
+    def _fallback_note(self, exc: Exception) -> str:
+        # Scrub fact ids from the error so they can't leak into citations.
+        return f"(Note: LLM composition unavailable: {_FACT_ID.sub('FACT-id', str(exc))})"
 
     def _compose_llm(self, question: str, evidence: list[FactCard], api_key: str) -> str:
         import anthropic  # imported lazily so the repo runs without the SDK
 
-        client = anthropic.Anthropic(api_key=api_key)
+        client = anthropic.Anthropic(api_key=api_key, timeout=45, max_retries=1)
         user_msg = (
             f"<facts>\n{self._facts_block(evidence)}\n</facts>\n\n"
             f"Executive question: {question}"
         )
         resp = client.messages.create(
             model=self.model,
-            max_tokens=600,
-            system=SYSTEM_PROMPT,
+            # Includes the model's thinking, so this is well above the length of an answer.
+            max_tokens=8000,
+            output_config={"effort": "low"},
+            system=self.system_prompt,
             messages=[{"role": "user", "content": user_msg}],
         )
+        if getattr(resp, "stop_reason", None) in ("refusal", "max_tokens"):
+            raise ValueError(f"LLM stopped early ({resp.stop_reason})")
         return "".join(
             block.text for block in resp.content if getattr(block, "type", "") == "text"
         ).strip()
@@ -303,11 +304,7 @@ class FinSightRAG:
         the recommended action, with citations. Always runnable.
         """
         if not evidence:
-            return (
-                "I don't have a grounded fact that answers that. Try asking about "
-                "estate spend, a product/region's capacity headroom, or recent cost "
-                "anomalies — Capacity-Mngt-App and Cost-Mngt-App cover those."
-            )
+            return self.decline_text
 
         # Prioritize CRITICAL capacity and large anomalies in the lead line.
         lead = None

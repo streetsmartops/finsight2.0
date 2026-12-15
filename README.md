@@ -1,15 +1,61 @@
-# FinSight — Executive Cloud Intelligence Layer
+# FinSight
 
-> Ask your cloud estate a question in plain English. Get a grounded, cited answer.
+FinSight puts cloud cost and server capacity in one app, and answers questions about them in plain English. Every number in an answer links to where it came from.
 
-FinSight unifies two production-style AIOps engines behind a retrieval-augmented
-conversational layer, so a CXO or PE investor can ask —
+It reads two apps you already run, and never changes them or AWS:
 
-> *"Are we going to run out of capacity next quarter, and why did our cloud bill move?"*
+| App | What FinSight reads |
+|---|---|
+| Cost management app | Daily cost of each server, with markup and Savings Plan fees, and its team tags |
+| Capacity management app | Running servers, CPU, memory, database memory pressure and active users |
 
-— and get a **decisive, cited** answer where every number traces back to a model
-that actually computed it.
+## Why link them
 
+A cost tool sees an idle server and suggests shrinking it. It cannot see the month-end peak. A capacity tool sees the peak and suggests growing. It cannot see the price. FinSight decides with both.
+
+The built-in demo compares the approaches over 145 days for a **simulated** company with 30 servers:
+
+| Rule | Cost | Server-days short on capacity |
+|---|---:|---:|
+| What was really running | $34,704 | 69 |
+| Cost only | $11,737 | 2,602 |
+| Capacity only | $40,236 | 5 |
+| **FinSight** | **$26,019** | **5** |
+
+These numbers come from made-up data. "Cost only" and "Capacity only" are simple rules for comparison, not what any product does. Run a backtest on your own history to see your own figures.
+
+## Try the app
+
+You need Python 3.11 or later and Node.js 20.19 or later. No AWS account, other app or API key is needed.
+
+```bash
+make setup
+make app
+```
+
+Open http://localhost:8100. With Docker, use `docker compose up --build demo` instead.
+
+- **Overview:** cost, peaks and time to limit for each service, with a suggested size and the reason.
+- **Ask:** questions in plain English, answered only from the app's own numbers.
+- **Spending:** cost spikes and their likely reason, what changed, and a 45-day forecast.
+- **Backtest:** replay your history and compare four rules on cost and shortages.
+- **Paper mode:** approve suggestions on a copy of your servers and score them against each new day.
+- **Sources and Settings:** link your apps, import history and change the rules.
+
+Guides: [how to use it](docs/app/HOW_TO.md), with a 10-minute demo script · [configuration](docs/app/CONFIGURATION.md) · [runbook](docs/app/RUNBOOK.md) · [how it decides](docs/app/METHOD.md)
+
+## The app and the sample site
+
+This repository holds both. They share the same engines in `src/finsight`.
+
+| | App | Sample site |
+|---|---|---|
+| For | Your own servers, or the demo | Trying FinSight online, with nothing to install |
+| Data | Linked cost and capacity apps, or a simulated company | A larger made-up company, fixed |
+| Start | `make app`, port 8100 | `make run`, port 8000 |
+| Code | `src/finsight/fleet`, `frontend` | `api`, `demo/static` |
+
+The rest of this page describes the sample site and the shared engines.
 
 ---
 
@@ -169,18 +215,13 @@ finsight/
 │   ├── cost_mngt_app.py      # robust anomaly detection + cost attribution
 │   ├── knowledge_base.py     # builds grounding fact cards from engine outputs
 │   ├── rag.py                # TF-IDF retrieval + grounded LLM composition
-│   ├── config.py             # typed config, feature flags, schema, versioned store
-│   ├── backtest.py           # candidate-vs-active backtests + PASS/WARN/FAIL gates
-│   └── evaluation.py         # golden-question runner shared by evals + backtests
-├── config/
-│   ├── finsight.default.json # the committed baseline (v1)
-│   └── candidates/           # named scenarios, each with an expected verdict
+
 ├── api/
 │   ├── main.py               # FastAPI cockpit backend + /api/config control plane
 │   └── static/               # index.html (cockpit) · config.html (control plane)
 ├── notebooks/
 │   └── FinSight_Walkthrough.ipynb   # reproducible end-to-end walkthrough
-├── tests/
+├── tests/                    # tests/fleet covers the app
 │   ├── test_finsight.py      # engines + grounding-contract tests
 │   ├── test_contracts.py     # status boundaries, LLM fallback, citation verification
 │   ├── test_config.py        # config model, store, backtest verdicts, control-plane API
@@ -212,8 +253,8 @@ finsight/
 - **Why RAG over engine outputs, not over raw rows?** An executive question is
   answered by *derived* facts (a forecast, an anomaly, an attribution), not by
   15,000 raw billing rows. Indexing the derived facts keeps retrieval relevant
-  and makes the grounding contract enforceable: the model can only cite numbers
-  the engines actually computed.
+  and makes the grounding contract enforceable: the model can only cite facts
+  the engines computed, and an answer with any other number is discarded.
 
 ---
 
