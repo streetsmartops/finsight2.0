@@ -49,15 +49,14 @@ from sklearn.metrics.pairwise import cosine_similarity
 
 from .knowledge_base import FactCard, build_corpus
 
-if TYPE_CHECKING:
-    from .config import FinSightConfig
-
-DEFAULT_MODEL = "claude-sonnet-4-6"
-
 
 # --------------------------------------------------------------------------- #
 # Retrieval
 # --------------------------------------------------------------------------- #
+
+if TYPE_CHECKING:
+    from .config import FinSightConfig
+
 
 class Retriever:
     """TF-IDF retriever over the grounding fact corpus."""
@@ -73,7 +72,11 @@ class Retriever:
         anomaly_intent_weight: float = 0.25,
     ):
         self.cards = cards
-
+        self.dimension_boost = dimension_boost
+        self.risk_status_boost = risk_status_boost
+        self.anomaly_intent_boost = anomaly_intent_boost
+        self.anomaly_intent_weight = anomaly_intent_weight
+        self._texts = [self._index_text(c) for c in cards]
         # Char-aware tokenization helps match 'us-east-1', 'EKS-Compute', etc.
         # Stopwords removed so similarity is driven by domain content
         # ('capacity', 'spend', 'us-east-1') rather than filler ('is', 'the',
@@ -105,7 +108,9 @@ class Retriever:
         if max_raw_sim < min_score:
             return []
 
-        scored = sims + self._boost(query.lower())
+        ql = query.lower()
+        scored = sims + self._boost(ql)
+        exempt = self._floor_exempt(ql)
 
         order = np.argsort(scored)[::-1][:k]
         # Only keep facts whose own raw similarity clears the floor — a global
@@ -113,8 +118,22 @@ class Retriever:
         return [
             (self.cards[i], float(scored[i]))
             for i in order
-            if scored[i] > 0 and sims[i] >= min_score
+            if scored[i] > 0 and (sims[i] >= min_score or exempt[i])
         ]
+
+    def _anomaly_intent(self, ql: str) -> bool:
+        """Experimental (flag: anomaly_intent_boost): a 'why did spend spike?' question."""
+        return self.anomaly_intent_boost and any(w in ql for w in self.ANOMALY_INTENT_WORDS)
+
+    def _floor_exempt(self, ql: str) -> np.ndarray:
+        """Cards allowed past the per-fact similarity floor.
+
+        Anomaly-intent questions already cleared the off-domain floor; anomaly
+        facts rarely repeat the user's words ("spike"), so they get through on
+        intent rather than lexical overlap.
+        """
+        intent = self._anomaly_intent(ql)
+        return np.array([intent and "excess_usd" in c.metadata for c in self.cards], dtype=bool)
 
     def _boost(self, ql: str) -> np.ndarray:
         """Extra score per card, from what the question names or worries about."""
@@ -126,7 +145,9 @@ class Retriever:
              "problem", "spike", "anomaly", "wrong", "issue", "over")
         )
 
-
+        anomaly_intent = self._anomaly_intent(ql)
+        max_excess = max((float(c.metadata.get("excess_usd", 0)) for c in self.cards), default=0.0) or 1.0
+        boost = np.zeros(len(self.cards))
         for i, card in enumerate(self.cards):
             # Exact dimension hits the user named.
             for key in ("product", "region", "service"):
@@ -139,7 +160,13 @@ class Retriever:
                 boost[i] += {"CRITICAL": 0.30, "WARNING": 0.20, "WATCH": 0.10}.get(status, 0.0)
                 if "excess_usd" in card.metadata:
                     boost[i] += 0.10
-
+            # Experimental (flag: anomaly_intent_boost): "why did spend spike?"
+            # should lead with the anomalies, not the estate run-rate.
+            # Larger dollar impact ranks higher, so the biggest incident leads.
+            if anomaly_intent and "excess_usd" in card.metadata:
+                boost[i] += self.anomaly_intent_weight * (
+                    0.5 + 0.5 * float(card.metadata["excess_usd"]) / max_excess)
+        return boost
 
 
 # --------------------------------------------------------------------------- #
@@ -215,7 +242,8 @@ class FinSightRAG:
         util_df: Optional[pd.DataFrame] = None,
         cards: Optional[list[FactCard]] = None,
         model: Optional[str] = None,
-
+        config: Optional["FinSightConfig"] = None,
+        llm: Optional[Callable[[str, list[FactCard]], str]] = None,
     ):
         from .config import FinSightConfig
         self.config = config or FinSightConfig()
@@ -230,7 +258,16 @@ class FinSightRAG:
                 anomaly_z=c.anomaly_z_threshold,
             )
         self.cards = cards
-
+        self.retriever = self.retriever_class(
+            cards,
+            dimension_boost=c.dimension_boost,
+            risk_status_boost=c.flag("risk_status_boost"),
+            anomaly_intent_boost=c.flag("anomaly_intent_boost"),
+            anomaly_intent_weight=c.anomaly_intent_weight,
+        )
+        self.model = model or os.environ.get("FINSIGHT_MODEL") or DEFAULT_MODEL
+        # Optional injected composer (tests and backtests use a stub; no network).
+        self._llm = llm
 
     # ---- public API ------------------------------------------------------- #
 
@@ -255,14 +292,26 @@ class FinSightRAG:
         return "\n".join(f"[{c.id}] ({c.source}) {c.text}" for c in evidence)
 
     def _compose(self, question: str, evidence: list[FactCard]) -> tuple[str, bool]:
-
+        api_key = self._api_key()
+        llm_ready = self._llm is not None or bool(api_key)
+        if llm_ready and evidence and self.config.flag("llm_composer"):
             try:
                 if self._llm is not None:
                     text = self._llm(question, evidence)
                 else:
                     text = self._compose_llm(question, evidence, api_key)
-                # Trust, but verify: the model may only cite cards it was shown.
-
+                # Trust, but verify: the model may only cite cards it was shown,
+                # and may only state numbers those cards contain.
+                if self.config.flag("citation_verification"):
+                    shown = {c.id for c in evidence}
+                    cited = set(_FACT_ID.findall(text))
+                    if not cited:
+                        raise ValueError("LLM answer cited no facts")
+                    if not cited <= shown:
+                        raise ValueError(f"LLM cited facts it was not given: {sorted(cited - shown)}")
+                    invented = unsupported_numbers(text, evidence)
+                    if invented:
+                        raise ValueError("LLM stated numbers that are not in the facts")
                 return text, True
             except Exception as exc:  # noqa: BLE001 — fall back, never crash the cockpit
                 fallback = self._compose_template(question, evidence)

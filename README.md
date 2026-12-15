@@ -166,6 +166,8 @@ it retrieved.
 
 ## Config management: feature flags, backtests, rollback
 
+*Sample site.* The app has its own Settings and Backtest pages; see [its configuration guide](docs/app/CONFIGURATION.md).
+
 ![FinSight config control plane](docs/showcase/control_plane.png)
 
 Thresholds and feature flags decide what an executive sees, so they're managed like code at `/config`:
@@ -187,14 +189,14 @@ CI fails if any scenario's verdict changes. The control plane is on locally and 
 
 ---
 
-## Configuration
+## Configuration (sample site)
 
-Everything is optional; FinSight runs offline with no variables set. The annotated list is in [`.env.example`](.env.example).
+Everything is optional; the sample site runs offline with no variables set. Both the app's and the sample site's variables are listed in [`.env.example`](.env.example); the app's are in [docs/app/CONFIGURATION.md](docs/app/CONFIGURATION.md).
 
 | Variable | Default | Effect |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | unset | Claude composes answers; unset = deterministic template mode |
-| `FINSIGHT_MODEL` | pinned in `src/finsight/rag.py` | Claude model used by the composer |
+| `FINSIGHT_MODEL` | `DEFAULT_MODEL` in `src/finsight/rag.py` | Claude model used by the composer (shared with the app) |
 | `FINSIGHT_CONFIG_UI` | `1` (local), `0` (Docker image, public deploys) | serve the `/config` control plane |
 | `FINSIGHT_ADMIN_TOKEN` | unset | require the `X-Admin-Token` header for backtest / apply / rollback |
 | `FINSIGHT_CONFIG_DIR` | `var/config` | where the active config version and its history live |
@@ -215,7 +217,14 @@ finsight/
 │   ├── cost_mngt_app.py      # robust anomaly detection + cost attribution
 │   ├── knowledge_base.py     # builds grounding fact cards from engine outputs
 │   ├── rag.py                # TF-IDF retrieval + grounded LLM composition
-
+│   ├── config.py             # typed config, feature flags, schema, versioned store
+│   ├── backtest.py           # candidate-vs-active backtests + PASS/WARN/FAIL gates
+│   ├── evaluation.py         # golden-question runner shared by evals + backtests
+│   └── fleet/                # the app: links, sizing, backtest, paper mode, spending, answers
+├── config/
+│   ├── finsight.default.json # the committed baseline (v1)
+│   └── candidates/           # named scenarios, each with an expected verdict
+├── frontend/                 # the app's React pages
 ├── api/
 │   ├── main.py               # FastAPI cockpit backend + /api/config control plane
 │   └── static/               # index.html (cockpit) · config.html (control plane)
