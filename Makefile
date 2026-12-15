@@ -2,10 +2,29 @@
 PORT ?= 8000
 export PYTHONPATH := $(CURDIR)/src
 
-.PHONY: help install test evals backtest showcase showcase-live tour run demo demo-offline demo-docker stop smoke docker video video-voiced static-demo space-dry-run
+APP_PORT ?= 8100
+BIN := $(CURDIR)/.venv/bin
+
+.PHONY: setup app sync check help install test evals backtest showcase showcase-live tour run demo demo-offline demo-docker stop smoke docker video video-voiced static-demo space-dry-run
 
 help:          ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[36m%-13s\033[0m %s\n", $$1, $$2}'
+
+setup:         ## app: install everything and build the web pages
+	python3 -m venv .venv
+	$(BIN)/pip install -q -r requirements-app.txt pytest
+	cd frontend && npm ci && npm run build
+
+app:           ## app: start it, as the demo, or live if .env says so
+	$(BIN)/uvicorn finsight.fleet.main:create_app --factory --port $(APP_PORT)
+
+sync:          ## app: read the cost and capacity apps once (live mode)
+	@$(BIN)/python -m finsight.fleet.sync
+
+check:         ## app: run every test, lint and build
+	$(BIN)/python -m pytest tests -q
+	$(BIN)/python evals/run_evals.py --strict --report /dev/null
+	cd frontend && npm run lint && npm test && npm run build
 
 install:       ## install runtime + test deps into the current env
 	pip install -r requirements.txt pytest
@@ -28,7 +47,7 @@ showcase-live: ## same, pausing between tour acts so you can present over it
 tour:          ## re-run only the guided tour against a running showcase server
 	python demo/showcase/tour.py --url http://localhost:$(PORT)
 
-run:           ## run the cockpit in the foreground with reload
+run:           ## run the sample cockpit in the foreground with reload
 	uvicorn api.main:app --reload --port $(PORT)
 
 demo:          ## one-command live demo (venv, tests, server, smoke test)

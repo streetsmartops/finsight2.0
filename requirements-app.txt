@@ -1,0 +1,10 @@
+# The app (src/finsight/fleet), pinned.
+anthropic==2.21.0
+fastapi==0.168.1
+httpx==0.29.0
+numpy==2.5.5
+pandas==3.1.2
+pydantic==2.14.4
+pydantic-settings==2.16.4
+scikit-learn==1.10.0
+uvicorn==0.57.0

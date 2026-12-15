@@ -1,3 +1,7 @@
+# The app:     docker compose up --build demo     -> http://localhost:8100
+#              docker compose up --build live     (reads .env)
+# The sample:  see below.
+#
 # FinSight live-demo stack.
 #   docker compose up --build        -> http://localhost:8000
 # Offline-safe by default (template mode). For fluent LLM answers:
@@ -19,5 +23,25 @@ services:
       - finsight-config:/app/var/config
     restart: unless-stopped
 
+  demo:
+    build: {context: ., dockerfile: Dockerfile.app}
+    profiles: [demo]
+    environment:
+      APP_MODE: demo
+    ports: ["127.0.0.1:8100:8100"]
+    volumes: ["demo-data:/data"]
+
+  live:
+    build: {context: ., dockerfile: Dockerfile.app}
+    profiles: [live]
+    env_file: [{path: .env, required: false}]
+    environment:
+      APP_MODE: live
+      DATABASE_PATH: /data/finsight-live.db
+    ports: ["127.0.0.1:8100:8100"]
+    volumes: ["live-data:/data"]
+
 volumes:
   finsight-config:
+  demo-data:
+  live-data:

@@ -12,5 +12,9 @@ demo/video/out/
 .demo-server.log
 .demo-server.pid
 site/
-# runtime config history (FINSIGHT_CONFIG_DIR)
+node_modules/
+frontend/dist/
+# runtime state: config history (FINSIGHT_CONFIG_DIR), app databases
 var/
+*.db
+*.db-*
