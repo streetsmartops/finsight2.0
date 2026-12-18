@@ -35,7 +35,6 @@ Two design commitments that matter in an interview:
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import textwrap
@@ -55,21 +54,30 @@ from .knowledge_base import FactCard, build_corpus
 # --------------------------------------------------------------------------- #
 
 if TYPE_CHECKING:
-    from .config import FinSightConfig
+    from .engine_config import FinSightConfig
 
 
 class Retriever:
     """TF-IDF retriever over the grounding fact corpus."""
 
+    # Score added on top of TF-IDF similarity (which is 0..1).
+    DIMENSION_BOOST = 0.15  # per product, region or service the question names
+    # Words that mean "is something wrong or about to go wrong?"
+    RISK_INTENT_WORDS = ("run out", "breach", "risk", "headroom", "capacity", "out of",
+                         "problem", "spike", "anomaly", "wrong", "issue", "over")
+    # For risk questions, the worse a fact's status, the higher it ranks.
+    RISK_STATUS_BOOST = {"CRITICAL": 0.30, "WARNING": 0.20, "WATCH": 0.10}
+    RISK_ANOMALY_BOOST = 0.10  # anomaly facts (they carry excess_usd) for risk questions
     ANOMALY_INTENT_WORDS = ("spike", "jump", "surge", "why did", "bill", "went up", "increase")
+    ANOMALY_INTENT_WEIGHT = 0.25
 
     def __init__(
         self,
         cards: list[FactCard],
-        dimension_boost: float = 0.15,
+        dimension_boost: float = DIMENSION_BOOST,
         risk_status_boost: bool = True,
         anomaly_intent_boost: bool = False,
-        anomaly_intent_weight: float = 0.25,
+        anomaly_intent_weight: float = ANOMALY_INTENT_WEIGHT,
     ):
         self.cards = cards
         self.dimension_boost = dimension_boost
@@ -139,11 +147,7 @@ class Retriever:
         """Extra score per card, from what the question names or worries about."""
         # Does the question express risk/forward concern? If so, rank facts
         # that carry an elevated status above benign ones.
-        risk_intent = any(
-            w in ql for w in
-            ("run out", "breach", "risk", "headroom", "capacity", "out of",
-             "problem", "spike", "anomaly", "wrong", "issue", "over")
-        )
+        risk_intent = any(w in ql for w in self.RISK_INTENT_WORDS)
 
         anomaly_intent = self._anomaly_intent(ql)
         max_excess = max((float(c.metadata.get("excess_usd", 0)) for c in self.cards), default=0.0) or 1.0
@@ -157,9 +161,9 @@ class Retriever:
             # Status-aware boost for risk-intent questions.
             if risk_intent and self.risk_status_boost:
                 status = card.metadata.get("status", "")
-                boost[i] += {"CRITICAL": 0.30, "WARNING": 0.20, "WATCH": 0.10}.get(status, 0.0)
+                boost[i] += self.RISK_STATUS_BOOST.get(status, 0.0)
                 if "excess_usd" in card.metadata:
-                    boost[i] += 0.10
+                    boost[i] += self.RISK_ANOMALY_BOOST
             # Experimental (flag: anomaly_intent_boost): "why did spend spike?"
             # should lead with the anomalies, not the estate run-rate.
             # Larger dollar impact ranks higher, so the biggest incident leads.
@@ -245,7 +249,7 @@ class FinSightRAG:
         config: Optional["FinSightConfig"] = None,
         llm: Optional[Callable[[str, list[FactCard]], str]] = None,
     ):
-        from .config import FinSightConfig
+        from .engine_config import FinSightConfig
         self.config = config or FinSightConfig()
         c = self.config
         if cards is None:
@@ -387,7 +391,7 @@ class FinSightRAG:
 # --------------------------------------------------------------------------- #
 
 if __name__ == "__main__":
-    import sys, os
+    import sys
     sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
     from finsight import generate
 

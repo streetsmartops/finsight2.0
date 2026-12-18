@@ -36,7 +36,7 @@ evals:         ## score RAG against evals/golden.json, write evals/REPORT.md
 	python evals/run_evals.py --strict
 
 backtest:      ## backtest every config scenario, write docs/backtest/BACKTEST_REPORT.md
-	python -m finsight.backtest --all --check-expectations --report docs/backtest/BACKTEST_REPORT.md
+	python -m finsight.config_backtest --all --check-expectations --report docs/backtest/BACKTEST_REPORT.md
 
 showcase:      ## localhost interview showcase: fresh config, server, backtests, guided tour
 	./demo/showcase/showcase.sh

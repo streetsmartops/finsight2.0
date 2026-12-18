@@ -217,8 +217,8 @@ finsight/
 │   ├── cost_mngt_app.py      # robust anomaly detection + cost attribution
 │   ├── knowledge_base.py     # builds grounding fact cards from engine outputs
 │   ├── rag.py                # TF-IDF retrieval + grounded LLM composition
-│   ├── config.py             # typed config, feature flags, schema, versioned store
-│   ├── backtest.py           # candidate-vs-active backtests + PASS/WARN/FAIL gates
+│   ├── engine_config.py      # typed config, feature flags, schema, versioned store
+│   ├── config_backtest.py    # candidate-vs-active backtests + PASS/WARN/FAIL gates
 │   ├── evaluation.py         # golden-question runner shared by evals + backtests
 │   └── fleet/                # the app: links, sizing, backtest, paper mode, spending, answers
 ├── config/
@@ -226,7 +226,9 @@ finsight/
 │   └── candidates/           # named scenarios, each with an expected verdict
 ├── frontend/                 # the app's React pages
 ├── api/
-│   ├── main.py               # FastAPI cockpit backend + /api/config control plane
+│   ├── main.py               # FastAPI cockpit backend
+│   ├── state.py              # estate data + active config, shared by both
+│   ├── control_plane.py      # /config and /api/config/* (feature-flagged)
 │   └── static/               # index.html (cockpit) · config.html (control plane)
 ├── notebooks/
 │   └── FinSight_Walkthrough.ipynb   # reproducible end-to-end walkthrough

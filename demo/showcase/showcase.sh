@@ -48,7 +48,7 @@ fi
 export PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
 
 say "Backtesting every scenario in config/candidates/ → docs/backtest/BACKTEST_REPORT.md"
-python -m finsight.backtest --all --report docs/backtest/BACKTEST_REPORT.md --check-expectations
+python -m finsight.config_backtest --all --report docs/backtest/BACKTEST_REPORT.md --check-expectations
 
 if [[ -n "$TOUR" ]]; then
   say "Guided tour (transcript → docs/showcase/SHOWCASE_RUN.md)"

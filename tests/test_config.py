@@ -14,8 +14,8 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 sys.path.insert(0, ROOT)
 
 from finsight import FinSightRAG, generate                       # noqa: E402
-from finsight import backtest as bt                              # noqa: E402
-from finsight.config import (                                    # noqa: E402
+from finsight import config_backtest as bt                              # noqa: E402
+from finsight.engine_config import (                                    # noqa: E402
     ConfigError, ConfigStore, FinSightConfig, diff, list_candidates, load_default,
 )
 
@@ -161,10 +161,11 @@ def test_identical_config_passes_every_gate():
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
+    import api.control_plane as cp
     import api.main as m
     monkeypatch.setenv("FINSIGHT_CONFIG_DIR", str(tmp_path))
-    monkeypatch.setattr(m, "CONFIG_UI", True)
-    monkeypatch.setattr(m, "ADMIN_TOKEN", "")
+    monkeypatch.setattr(cp, "CONFIG_UI", True)
+    monkeypatch.setattr(cp, "ADMIN_TOKEN", "")
     m.State.backtests = {}
     with TestClient(m.app) as c:
         yield c, m
@@ -221,8 +222,9 @@ def test_api_rejects_invalid_and_unknown(client):
 
 
 def test_api_control_plane_can_be_switched_off(client, monkeypatch):
-    c, m = client
-    monkeypatch.setattr(m, "CONFIG_UI", False)
+    import api.control_plane as cp
+    c, _ = client
+    monkeypatch.setattr(cp, "CONFIG_UI", False)
     assert c.get("/api/config").json() == {"ui_enabled": False}
     assert c.get("/config").status_code == 404
     assert c.post("/api/config/backtest", json={"scenario": "anomaly-intent-boost"}).status_code == 404
@@ -231,8 +233,9 @@ def test_api_control_plane_can_be_switched_off(client, monkeypatch):
 
 
 def test_api_admin_token_guards_writes(client, monkeypatch):
-    c, m = client
-    monkeypatch.setattr(m, "ADMIN_TOKEN", "s3cret")
+    import api.control_plane as cp
+    c, _ = client
+    monkeypatch.setattr(cp, "ADMIN_TOKEN", "s3cret")
     body = {"scenario": "anomaly-intent-boost"}
     assert c.post("/api/config/backtest", json=body).status_code == 401
     assert c.post("/api/config/backtest", json=body, headers={"X-Admin-Token": "s3cret"}).status_code == 200

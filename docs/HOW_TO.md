@@ -158,7 +158,7 @@ print(FinSightRAG(cost, util).ask("Is Assist in us-east-1 healthy?").answer)
 Each module also runs on its own: `PYTHONPATH=src python -m finsight.rag` (or `.cost_mngt_app`, `.capacity_mngt_app`, `.knowledge_base`, `.data_generator`).
 
 ### Tune the engines
-Every knob that changes what an executive sees is a field on `FinSightConfig` (`src/finsight/config.py`), so the cockpit, the knowledge base and the RAG always agree. The full table, with ranges, is in [CONFIG_MANAGEMENT.md](CONFIG_MANAGEMENT.md#what-can-be-configured).
+Every knob that changes what an executive sees is a field on `FinSightConfig` (`src/finsight/engine_config.py`), so the cockpit, the knowledge base and the RAG always agree. The full table, with ranges, is in [CONFIG_MANAGEMENT.md](CONFIG_MANAGEMENT.md#what-can-be-configured).
 
 | Knob | Config field | Default | Effect |
 |---|---|---|---|
@@ -178,7 +178,7 @@ Don't edit defaults to try an idea. Make a candidate and backtest it:
 cat > /tmp/try.json <<'JSON'
 {"anomaly_window_days": 28}
 JSON
-python -m finsight.backtest --candidate /tmp/try.json     # PASS / WARN / FAIL with every gate
+python -m finsight.config_backtest --candidate /tmp/try.json     # PASS / WARN / FAIL with every gate
 python evals/run_evals.py --config /tmp/try.json          # golden set only
 ```
 On a running server, do the same from `http://localhost:8000/config`: pick or edit a candidate, **Run backtest**, then **Apply** (FAIL is refused, WARN needs an acknowledgement) and **Roll back** from the history. To keep a scenario for others, add it to `config/candidates/` with an `_expect` verdict; CI checks it. See [CONFIG_MANAGEMENT.md](CONFIG_MANAGEMENT.md).
@@ -201,8 +201,8 @@ Replace `generate()` with loaders that return the **same two frames**:
 - `cost_df`: `date, product, tenancy, region, service, cost_usd, anomaly_cause` (from AWS CUR via Athena; map cost-allocation tags to `product`; `anomaly_cause` can be `NA`)
 - `util_df`: `date, product, region, tenancy, utilization_pct` (from CloudWatch or Container Insights, as a daily mean)
 
-Then swap the call in `api/main.py::_bootstrap`. The engines, corpus, RAG and cockpit need no changes.
-Next steps after that: rebuild the corpus on a schedule, and remove the hard-coded `deployments: 167` and `team_size: 91` in `/api/overview`.
+Then swap the call in `api/state.py::bootstrap`. The engines, corpus, RAG and cockpit need no changes.
+Next steps after that: rebuild the corpus on a schedule, and remove the hard-coded `deployments: 167` and `team_size: 51` in `/api/overview`.
 
 ### Add a test
 Tests live in `tests/test_finsight.py`, and the scenarios they prove are listed in [`docs/diagrams/BDD_FLOWS.md`](diagrams/BDD_FLOWS.md#traceability-scenario--proof).

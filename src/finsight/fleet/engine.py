@@ -96,6 +96,63 @@ def _pct(value: float) -> str:
     return f"{value:.0f}%"
 
 
+@dataclass(frozen=True)
+class _Fit:
+    """How forecast demand would load any instance size, judged against the policy."""
+    demand: Demand
+    held: InstanceType
+    policy: Policy
+    is_db: bool
+    # None when memory cannot be judged: databases (SQL Server fills whatever memory it has,
+    # so its percentage says nothing about need) or too few memory readings.
+    memory: Optional[Forecast]
+
+    @classmethod
+    def of(cls, resource: Resource, demand: Demand, held: InstanceType, policy: Policy) -> "_Fit":
+        is_db = resource.role == "db"
+        memory = None if is_db or not demand.memory_complete else demand.memory
+        return cls(demand, held, policy, is_db, memory)
+
+    def cpu_pct(self, size: InstanceType) -> float:
+        return self.demand.cpu.high / size.vcpu * 100
+
+    def mem_pct(self, size: InstanceType) -> Optional[float]:
+        return self.memory.high / size.memory_gb * 100 if self.memory else None
+
+    def page_life(self, size: InstanceType) -> Optional[float]:
+        """Expected SQL Server page life expectancy on this size, in seconds."""
+        if not self.is_db or self.demand.ple_per_gb is None:
+            return None
+        return self.demand.ple_per_gb * size.memory_gb
+
+    def sustained_ok(self, size: InstanceType) -> bool:
+        """Burstable sizes can only sustain a baseline share of their CPU."""
+        if size.cpu_baseline is None:
+            return True
+        return self.demand.cpu_avg is not None and self.demand.cpu_avg / size.vcpu <= size.cpu_baseline
+
+    def fits(self, size: InstanceType) -> bool:
+        if self.cpu_pct(size) > self.policy.cpu_target_pct or not self.sustained_ok(size):
+            return False
+        if self.is_db:
+            page_life = self.page_life(size)
+            if page_life is None:
+                return size.memory_gb >= self.held.memory_gb  # need unknown: never less memory
+            return page_life >= self.policy.ple_safe_seconds
+        mem = self.mem_pct(size)
+        if mem is None:
+            return size.memory_gb >= self.held.memory_gb  # need unknown: never less memory
+        return mem <= self.policy.mem_target_pct
+
+    def facts(self, size: InstanceType) -> dict:
+        mem, page_life = self.mem_pct(size), self.page_life(size)
+        return {
+            "cpu_peak_pct": round(self.cpu_pct(size), 1),
+            "mem_peak_pct": None if mem is None else round(mem, 1),
+            "ple_seconds": None if page_life is None else round(page_life),
+        }
+
+
 def decide(
     resource: Resource,
     history: Sequence[Observation],
@@ -105,88 +162,88 @@ def decide(
     catalog: Catalog,
     last_change: Optional[date] = None,
 ) -> Decision:
-    """The fused rule: the cheapest size that still fits forecast demand."""
+    """The fused rule: the cheapest size that still fits forecast demand.
+
+    1. Too little data: keep.
+    2. The current size has a problem: move to the cheapest larger size that fits.
+    3. Changed recently: keep, so a change can settle before the next one.
+    4. A cheaper size fits, at most half as big: move to it.
+    5. Otherwise keep.
+    """
     demand = measure(history, day, policy.lookback_days, policy.horizon_days, catalog)
     if demand.days < policy.min_data_days or demand.cpu is None:
         return Decision("keep", held.name, f"Needs {policy.min_data_days} days of usage data; has {demand.days}")
 
-    is_db = resource.role == "db"
-    # SQL Server fills whatever memory it has, so its memory percentage says nothing about need.
-    memory = None if is_db or not demand.memory_complete else demand.memory
+    fit = _Fit.of(resource, demand, held, policy)
+    evidence = _evidence(fit)
+    pool = catalog.candidates(held, same_family=fit.is_db)
 
-    def cpu_pct(size: InstanceType) -> float:
-        return demand.cpu.high / size.vcpu * 100
-
-    def mem_pct(size: InstanceType) -> Optional[float]:
-        return memory.high / size.memory_gb * 100 if memory else None
-
-    def ple(size: InstanceType) -> Optional[float]:
-        return demand.ple_per_gb * size.memory_gb if is_db and demand.ple_per_gb is not None else None
-
-    def sustained_ok(size: InstanceType) -> bool:
-        return size.cpu_baseline is None or (
-            demand.cpu_avg is not None and demand.cpu_avg / size.vcpu <= size.cpu_baseline
-        )
-
-    def fits(size: InstanceType) -> bool:
-        if cpu_pct(size) > policy.cpu_target_pct or not sustained_ok(size):
-            return False
-        if is_db:
-            value = ple(size)
-            return size.memory_gb >= held.memory_gb if value is None else value >= policy.ple_safe_seconds
-        value = mem_pct(size)
-        return size.memory_gb >= held.memory_gb if value is None else value <= policy.mem_target_pct
-
-    def facts(size: InstanceType) -> dict:
-        return {
-            "cpu_peak_pct": round(cpu_pct(size), 1),
-            "mem_peak_pct": None if mem_pct(size) is None else round(mem_pct(size), 1),
-            "ple_seconds": None if ple(size) is None else round(ple(size)),
-        }
-
-    runway = [demand.cpu.days_until(held.vcpu * policy.cpu_limit_pct / 100)]
-    if memory:
-        runway.append(memory.days_until(held.memory_gb * policy.mem_limit_pct / 100))
-    known = [r for r in runway if r is not None]
-    evidence = {"days_of_data": demand.days, "days_to_limit": min(known) if known else None, "now": facts(held)}
-
-    problems = []
-    if cpu_pct(held) > policy.cpu_limit_pct:
-        problems.append(f"CPU is heading for {_pct(cpu_pct(held))} of this size")
-    if mem_pct(held) is not None and mem_pct(held) > policy.mem_limit_pct:
-        problems.append(f"memory is heading for {_pct(mem_pct(held))} of this size")
-    if ple(held) is not None and ple(held) < policy.ple_limit_seconds:
-        problems.append(f"database memory is under pressure (page life {ple(held):.0f}s)")
-    if not sustained_ok(held) and demand.cpu_avg is not None:
-        problems.append("average CPU is above what this burstable size can sustain")
-
-    pool = catalog.candidates(held, same_family=is_db)
+    problems = _problems(fit)
     if problems:
-        reason = "; ".join(problems)
-        reason = reason[0].upper() + reason[1:]
-        choice = next((t for t in pool if t.hourly_usd > held.hourly_usd and fits(t)), None)
-        if choice is None:
-            return Decision("keep", held.name, f"{reason}. No larger size in the catalog fits; review by hand", evidence)
-        return Decision("add", choice.name, reason, {**evidence, "after": facts(choice)})
-
+        return _grow(fit, pool, problems, evidence)
     if last_change and (day - last_change).days < policy.cooldown_days:
         return Decision("keep", held.name, "Changed recently; waiting before reducing", evidence)
+    return _shrink(fit, pool, evidence)
 
+
+def _evidence(fit: _Fit) -> dict:
+    """What the decision is based on: data volume, days until a limit, load on the current size."""
+    held, policy = fit.held, fit.policy
+    runway = [fit.demand.cpu.days_until(held.vcpu * policy.cpu_limit_pct / 100)]
+    if fit.memory:
+        runway.append(fit.memory.days_until(held.memory_gb * policy.mem_limit_pct / 100))
+    known = [days for days in runway if days is not None]
+    return {
+        "days_of_data": fit.demand.days,
+        "days_to_limit": min(known) if known else None,
+        "now": fit.facts(held),
+    }
+
+
+def _problems(fit: _Fit) -> List[str]:
+    """Why the current size will not hold forecast demand, if it will not."""
+    held, policy = fit.held, fit.policy
+    problems = []
+    cpu, mem, page_life = fit.cpu_pct(held), fit.mem_pct(held), fit.page_life(held)
+    if cpu > policy.cpu_limit_pct:
+        problems.append(f"CPU is heading for {_pct(cpu)} of this size")
+    if mem is not None and mem > policy.mem_limit_pct:
+        problems.append(f"memory is heading for {_pct(mem)} of this size")
+    if page_life is not None and page_life < policy.ple_limit_seconds:
+        problems.append(f"database memory is under pressure (page life {page_life:.0f}s)")
+    if not fit.sustained_ok(held) and fit.demand.cpu_avg is not None:
+        problems.append("average CPU is above what this burstable size can sustain")
+    return problems
+
+
+def _grow(fit: _Fit, pool: List[InstanceType], problems: List[str], evidence: dict) -> Decision:
+    held = fit.held
+    reason = "; ".join(problems)
+    reason = reason[0].upper() + reason[1:]
+    choice = next((t for t in pool if t.hourly_usd > held.hourly_usd and fit.fits(t)), None)
+    if choice is None:
+        return Decision("keep", held.name, f"{reason}. No larger size in the catalog fits; review by hand", evidence)
+    return Decision("add", choice.name, reason, {**evidence, "after": fit.facts(choice)})
+
+
+def _shrink(fit: _Fit, pool: List[InstanceType], evidence: dict) -> Decision:
+    held, policy = fit.held, fit.policy
     ceiling = held.hourly_usd * (1 - policy.min_saving_pct / 100)
     cheaper = [t for t in pool if t.hourly_usd <= ceiling]
-    # Reduce by at most half at a time.
-    choice = next(
-        (t for t in cheaper if t.vcpu * 2 >= held.vcpu and t.memory_gb * 2 >= held.memory_gb and fits(t)), None
-    )
+
+    def at_most_half_smaller(size: InstanceType) -> bool:
+        return size.vcpu * 2 >= held.vcpu and size.memory_gb * 2 >= held.memory_gb
+
+    choice = next((t for t in cheaper if at_most_half_smaller(t) and fit.fits(t)), None)
     if choice:
-        after = facts(choice)
+        after = fit.facts(choice)
         reason = f"A cheaper size still fits: peak CPU would be {_pct(after['cpu_peak_pct'])}"
         if after["mem_peak_pct"] is not None:
             reason += f" and peak memory {_pct(after['mem_peak_pct'])}"
         if after["ple_seconds"] is not None:
             reason += f" and page life about {after['ple_seconds']}s"
         return Decision("reduce", choice.name, reason, {**evidence, "after": after})
-    if cheaper and cpu_pct(held) < policy.cpu_target_pct / 2:
+    if cheaper and fit.cpu_pct(held) < policy.cpu_target_pct / 2:
         return Decision("keep", held.name, "CPU is low, but a cheaper size would be short on memory", evidence)
     return Decision("keep", held.name, "The right size for expected demand", evidence)
 
@@ -241,7 +298,9 @@ class DayResult:
     causes: List[str]
 
 
-def simulate_day(resource: Resource, obs: Observation, held: InstanceType, policy: Policy, catalog: Catalog) -> DayResult:
+def simulate_day(
+    resource: Resource, obs: Observation, held: InstanceType, policy: Policy, catalog: Catalog
+) -> DayResult:
     """What this day would have cost, and whether capacity would have held, on another size.
 
     Cost scales with list price, which keeps the discounts and markup already in the real cost.

@@ -23,19 +23,19 @@ flowchart LR
 
 | What | Where | Notes |
 |---|---|---|
-| Typed model, schema, validation, store | `src/finsight/config.py` | `FinSightConfig`, `SCHEMA`, `ConfigStore`, `diff()` |
-| Backtest harness and gates | `src/finsight/backtest.py` | `run()`, `compare()`, CLI `python -m finsight.backtest` |
+| Typed model, schema, validation, store | `src/finsight/engine_config.py` | `FinSightConfig`, `SCHEMA`, `ConfigStore`, `diff()` |
+| Backtest harness and gates | `src/finsight/config_backtest.py` | `run()`, `compare()`, CLI `python -m finsight.config_backtest` |
 | Golden-question runner shared with evals | `src/finsight/evaluation.py` | used by both `evals/run_evals.py` and the backtest |
 | Committed baseline (v1) | `config/finsight.default.json` | must equal the code defaults; a test enforces it |
 | Named scenarios | `config/candidates/*.json` | overrides plus `_description` and `_expect` |
 | Active version and history | `$FINSIGHT_CONFIG_DIR/history.jsonl` | default `var/config/`, git-ignored runtime state |
 | Control-plane UI | `api/static/config.html`, served at `/config` | rendered from `SCHEMA` |
-| API | `api/main.py` | `/api/config/*` |
+| API | `api/control_plane.py` (state in `api/state.py`) | `/api/config/*` |
 | Generated report | `docs/backtest/BACKTEST_REPORT.md` | `make backtest` |
 
 ## What can be configured
 
-The schema in `src/finsight/config.py` is the single source of truth. The API validates against it and the UI renders from it, so adding a knob means one schema entry and one dataclass field.
+The schema in `src/finsight/engine_config.py` is the single source of truth. The API validates against it and the UI renders from it, so adding a knob means one schema entry and one dataclass field.
 
 ### Parameters
 
@@ -121,8 +121,8 @@ The cockpit header shows the active version and links to the control plane whene
 
 ```bash
 make backtest                                         # every scenario, writes the report, checks _expect
-python -m finsight.backtest --candidate anomaly-intent-boost
-python -m finsight.backtest --candidate my-change.json   # any overrides file
+python -m finsight.config_backtest --candidate anomaly-intent-boost
+python -m finsight.config_backtest --candidate my-change.json   # any overrides file
 python evals/run_evals.py --config active             # golden set against the live version
 python evals/run_evals.py --config my-change.json     # …or against a candidate
 ```
