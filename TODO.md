@@ -31,7 +31,6 @@ What would take this from a working demo to something a customer runs in product
 ## Repo housekeeping
 
 - [ ] Decide the licence (MIT vs proprietary) and align `LICENSE`, the README and the Hugging Face card.
-- [ ] Make the estate sizing in the `rag.py` system prompt configurable instead of hard-coded.
 - [ ] Fix the "HPA misconfig left *Assist* pods over-provisioned" cause attached to Engage and Analyze rows in the data generator.
 
 ## Readability: what's left after the first pass
