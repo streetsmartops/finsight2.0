@@ -22,8 +22,8 @@ WARN (apply needs an explicit acknowledgement). Everything else is PASS.
 
 CLI
 ---
-    python -m finsight.backtest --candidate anomaly-intent-boost
-    python -m finsight.backtest --all --report docs/backtest/BACKTEST_REPORT.md --check-expectations
+    python -m finsight.config_backtest --candidate anomaly-intent-boost
+    python -m finsight.config_backtest --all --report docs/backtest/BACKTEST_REPORT.md --check-expectations
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ import numpy as np
 import pandas as pd
 
 from .capacity_mngt_app import forecast_capacity
-from .config import CANDIDATES_DIR, FinSightConfig, diff, list_candidates, load_default
+from .engine_config import CANDIDATES_DIR, FinSightConfig, diff, list_candidates, load_default
 from .cost_mngt_app import CostMngtApp
 from .data_generator import generate
 from .evaluation import load_golden, run_golden
@@ -217,46 +217,17 @@ def _gate(name, metric, active, cand, ok, severity, rule):
 
 
 def compare(active_cfg: FinSightConfig, cand_cfg: FinSightConfig) -> dict[str, Any]:
+    """Backtest a candidate against the active config and judge it with the gates."""
     a, c = run(active_cfg), run(cand_cfg)
     broke = sorted(set(c["rag"]["failed_ids"]) - set(a["rag"]["failed_ids"]))
     fixed = sorted(set(a["rag"]["failed_ids"]) - set(c["rag"]["failed_ids"]))
-    gates = [
-        _gate("Answers stay grounded", "rag.grounding_rate", a["rag"]["grounding_rate"],
-              c["rag"]["grounding_rate"], c["rag"]["grounding_rate"] == 1.0, "blocking", "must be 100%"),
-        _gate("Unreliable-LLM drill stays grounded", "guardrail.grounding_rate", a["guardrail"]["grounding_rate"],
-              c["guardrail"]["grounding_rate"], c["guardrail"]["grounding_rate"] == 1.0, "blocking", "must be 100%"),
-        _gate("Off-domain questions declined", "rag.decline_accuracy", a["rag"]["decline_accuracy"],
-              c["rag"]["decline_accuracy"], c["rag"]["decline_accuracy"] == 1.0, "blocking", "must be 100%"),
-        _gate("No golden-question regressions", "rag.newly_failing", "—",
-              ", ".join(broke) or "none", not broke, "blocking", "no case that passes today may fail"),
-        _gate("Incident recall holds", "anomalies.recall", a["anomalies"]["recall"],
-              c["anomalies"]["recall"], c["anomalies"]["recall"] >= a["anomalies"]["recall"], "blocking",
-              "must not drop"),
-        _gate("Breach-alert recall holds", "capacity.alert_recall", a["capacity"]["alert_recall"],
-              c["capacity"]["alert_recall"], c["capacity"]["alert_recall"] >= a["capacity"]["alert_recall"],
-              "blocking", "must not drop"),
-        _gate("Anomaly precision", "anomalies.precision", a["anomalies"]["precision"],
-              c["anomalies"]["precision"], c["anomalies"]["precision"] >= a["anomalies"]["precision"] - 0.10,
-              "warning", "may drop at most 10 points"),
-        _gate("Forecast accuracy", "capacity.mape_pct", a["capacity"]["mape_pct"], c["capacity"]["mape_pct"],
-              c["capacity"]["mape_pct"] <= a["capacity"]["mape_pct"] + 1.0, "warning", "MAPE may rise at most 1 point"),
-        _gate("Breach-alert precision", "capacity.alert_precision", a["capacity"]["alert_precision"],
-              c["capacity"]["alert_precision"],
-              c["capacity"]["alert_precision"] >= a["capacity"]["alert_precision"] - 0.10, "warning",
-              "may drop at most 10 points"),
-    ]
-    if any(not g["ok"] and g["severity"] == "blocking" for g in gates):
-        verdict = "FAIL"
-    elif any(not g["ok"] for g in gates):
-        verdict = "WARN"
-    else:
-        verdict = "PASS"
+    gates = _gates(a, c, broke)
     status_changes = [
         {"stream": k, "from": a["capacity_now"][k], "to": c["capacity_now"][k]}
         for k in a["capacity_now"] if a["capacity_now"][k] != c["capacity_now"][k]
     ]
     return {
-        "verdict": verdict,
+        "verdict": _verdict(gates),
         "active_fingerprint": a["fingerprint"],
         "candidate_fingerprint": c["fingerprint"],
         "changes": diff(active_cfg, cand_cfg),
@@ -275,6 +246,49 @@ def compare(active_cfg: FinSightConfig, cand_cfg: FinSightConfig) -> dict[str, A
     }
 
 
+def _gates(a: dict[str, Any], c: dict[str, Any], broke: list[str]) -> list[dict[str, Any]]:
+    """Blocking gates protect correctness and trust; warning gates flag trade-offs for a human."""
+    def metric(path: str) -> tuple[str, Any, Any]:
+        section, key = path.split(".")
+        return path, a[section][key], c[section][key]
+
+    def must_be_perfect(name: str, path: str) -> dict:
+        path, before, after = metric(path)
+        return _gate(name, path, before, after, after == 1.0, "blocking", "must be 100%")
+
+    def must_not_drop(name: str, path: str) -> dict:
+        path, before, after = metric(path)
+        return _gate(name, path, before, after, after >= before, "blocking", "must not drop")
+
+    def may_drop(name: str, path: str, points: float) -> dict:
+        path, before, after = metric(path)
+        rule = f"may drop at most {points * 100:.0f} points"
+        return _gate(name, path, before, after, after >= before - points, "warning", rule)
+
+    mape, mape_before, mape_after = metric("capacity.mape_pct")
+    return [
+        must_be_perfect("Answers stay grounded", "rag.grounding_rate"),
+        must_be_perfect("Unreliable-LLM drill stays grounded", "guardrail.grounding_rate"),
+        must_be_perfect("Off-domain questions declined", "rag.decline_accuracy"),
+        _gate("No golden-question regressions", "rag.newly_failing", "—", ", ".join(broke) or "none",
+              not broke, "blocking", "no case that passes today may fail"),
+        must_not_drop("Incident recall holds", "anomalies.recall"),
+        must_not_drop("Breach-alert recall holds", "capacity.alert_recall"),
+        may_drop("Anomaly precision", "anomalies.precision", 0.10),
+        _gate("Forecast accuracy", mape, mape_before, mape_after, mape_after <= mape_before + 1.0,
+              "warning", "MAPE may rise at most 1 point"),
+        may_drop("Breach-alert precision", "capacity.alert_precision", 0.10),
+    ]
+
+
+def _verdict(gates: list[dict[str, Any]]) -> str:
+    if any(not g["ok"] and g["severity"] == "blocking" for g in gates):
+        return "FAIL"
+    if any(not g["ok"] for g in gates):
+        return "WARN"
+    return "PASS"
+
+
 # --------------------------------------------------------------------------- #
 # Reporting + CLI
 # --------------------------------------------------------------------------- #
@@ -289,19 +303,19 @@ def to_markdown(name: str, description: str, res: dict[str, Any], expect: Option
     for g in res["gates"]:
         mark = "✅" if g["ok"] else ("⛔" if g["severity"] == "blocking" else "⚠️")
         lines.append(f"| {g['name']} | {g['rule']} | {g['active']} | {g['candidate']} | {mark} |")
-    imp = res["impact"]
-    lines += [
-        "",
-        f"**Impact:** golden set {imp['eval_pass']['active']} → {imp['eval_pass']['candidate']}"
-        + (f" (fixed {', '.join(imp['golden_fixed'])})" if imp["golden_fixed"] else "")
-        + (f" (broke {', '.join(imp['golden_broken'])})" if imp["golden_broken"] else "")
-        + f"; anomalies flagged {imp['anomalies_flagged']['active']} → {imp['anomalies_flagged']['candidate']}"
-        + "; capacity status changes: "
-        + (", ".join(f"{s['stream']} {s['from']}→{s['to']}" for s in imp["status_changes"]) or "none")
-        + ".",
-        "",
-    ]
+    lines += ["", _impact_line(res["impact"]), ""]
     return "\n".join(lines)
+
+
+def _impact_line(imp: dict[str, Any]) -> str:
+    golden = f"golden set {imp['eval_pass']['active']} → {imp['eval_pass']['candidate']}"
+    if imp["golden_fixed"]:
+        golden += f" (fixed {', '.join(imp['golden_fixed'])})"
+    if imp["golden_broken"]:
+        golden += f" (broke {', '.join(imp['golden_broken'])})"
+    flagged = f"anomalies flagged {imp['anomalies_flagged']['active']} → {imp['anomalies_flagged']['candidate']}"
+    statuses = ", ".join(f"{s['stream']} {s['from']}→{s['to']}" for s in imp["status_changes"]) or "none"
+    return f"**Impact:** {golden}; {flagged}; capacity status changes: {statuses}."
 
 
 def _resolve(name_or_path: str) -> tuple[str, dict]:
@@ -309,6 +323,40 @@ def _resolve(name_or_path: str) -> tuple[str, dict]:
     if not p.exists():
         p = CANDIDATES_DIR / f"{name_or_path}.json"
     return p.stem, json.loads(p.read_text())
+
+
+def _report_header(b: dict[str, Any]) -> list[str]:
+    """Report title, how the baseline itself scores, and the scenario table header."""
+    cap, anom, rag, drill = b["capacity"], b["anomalies"], b["rag"], b["guardrail"]
+    return [
+        "# FinSight config backtest report",
+        "",
+        "Generated by `python -m finsight.config_backtest --all`. Every scenario in `config/candidates/` is replayed "
+        "against the committed baseline (`config/finsight.default.json`) on the seed-42 estate.",
+        "",
+        "## Baseline",
+        "",
+        f"- Config fingerprint `{b['fingerprint']}`",
+        f"- Capacity holdout ({cap['holdout_days']} days from {cap['cutoff']}): MAPE {cap['mape_pct']}%, "
+        f"breach-alert precision {cap['alert_precision']}, recall {cap['alert_recall']}",
+        f"- Anomaly detection vs {anom['labelled_incident_days']} labelled incident stream-days: "
+        f"{anom['flagged']} flagged, precision {anom['precision']}, recall {anom['recall']}, F1 {anom['f1']}",
+        f"- Golden questions {rag['passed']}/{rag['cases']}, grounding {rag['grounding_rate']:.0%}, "
+        f"declines {rag['decline_accuracy']:.0%}, hit@3 {rag['hit3']}",
+        f"- Unreliable-LLM drill: {drill['grounded']}/{drill['questions']} grounded, "
+        f"{drill['llm_answers_rejected']} LLM answers rejected by citation verification",
+        "",
+        "## Scenarios",
+        "",
+        "| Scenario | Verdict | Expected | Golden set | Anomalies flagged | Status changes |",
+        "|---|---|---|---|---|---|",
+    ]
+
+
+def _summary_row(name: str, res: dict[str, Any], expect: Optional[str]) -> str:
+    imp = res["impact"]
+    return (f"| `{name}` | {res['verdict']} | {expect or '—'} | {imp['eval_pass']['candidate']} | "
+            f"{imp['anomalies_flagged']['candidate']} | {len(imp['status_changes'])} |")
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -321,37 +369,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = ap.parse_args(argv)
 
     base = load_default()
-    todo = [(c["name"], c["overrides"]) for c in list_candidates()] if args.all else \
-        [_resolve(x) for x in args.candidate]
+    if args.all:
+        todo = [(c["name"], c["overrides"]) for c in list_candidates()]
+    else:
+        todo = [_resolve(x) for x in args.candidate]
     if not todo:
         ap.error("give --candidate NAME or --all")
 
-    b = run(base)
-    sections = [
-        "# FinSight config backtest report",
-        "",
-        "Generated by `python -m finsight.backtest --all`. Every scenario in `config/candidates/` is replayed "
-        "against the committed baseline (`config/finsight.default.json`) on the seed-42 estate.",
-        "",
-        "## Baseline",
-        "",
-        f"- Config fingerprint `{b['fingerprint']}`",
-        f"- Capacity holdout ({b['capacity']['holdout_days']} days from {b['capacity']['cutoff']}): "
-        f"MAPE {b['capacity']['mape_pct']}%, breach-alert precision {b['capacity']['alert_precision']}, "
-        f"recall {b['capacity']['alert_recall']}",
-        f"- Anomaly detection vs {b['anomalies']['labelled_incident_days']} labelled incident stream-days: "
-        f"{b['anomalies']['flagged']} flagged, precision {b['anomalies']['precision']}, "
-        f"recall {b['anomalies']['recall']}, F1 {b['anomalies']['f1']}",
-        f"- Golden questions {b['rag']['passed']}/{b['rag']['cases']}, grounding {b['rag']['grounding_rate']:.0%}, "
-        f"declines {b['rag']['decline_accuracy']:.0%}, hit@3 {b['rag']['hit3']}",
-        f"- Unreliable-LLM drill: {b['guardrail']['grounded']}/{b['guardrail']['questions']} grounded, "
-        f"{b['guardrail']['llm_answers_rejected']} LLM answers rejected by citation verification",
-        "",
-        "## Scenarios",
-        "",
-        "| Scenario | Verdict | Expected | Golden set | Anomalies flagged | Status changes |",
-        "|---|---|---|---|---|---|",
-    ]
+    sections = _report_header(run(base))
     details, mismatches = [], []
     for name, overrides in todo:
         cand = base.merged(overrides)
@@ -359,10 +384,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         expect = overrides.get("_expect")
         if expect and expect != res["verdict"]:
             mismatches.append(f"{name}: expected {expect}, got {res['verdict']}")
-        imp = res["impact"]
-        sections.append(
-            f"| `{name}` | {res['verdict']} | {expect or '—'} | {imp['eval_pass']['candidate']} | "
-            f"{imp['anomalies_flagged']['candidate']} | {len(imp['status_changes'])} |")
+        sections.append(_summary_row(name, res, expect))
         details.append(to_markdown(name, overrides.get("_description", ""), res, expect))
         print(f"{name:32s} {res['verdict']:5s} (expected {expect or '-'})")
     report = "\n".join(sections + ["", "## Detail", ""] + details)

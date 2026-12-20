@@ -12,6 +12,7 @@ from finsight.fleet import demo
 from finsight.fleet.backtest import run_backtest
 from finsight.fleet.catalog import Catalog
 from finsight.fleet.config import Config
+from finsight.fleet import csv_import, rollup
 from finsight.fleet.connectors import CapacityClient, CostClient, SourceError
 from finsight.fleet.db import Store
 from finsight.fleet.engine import decide
@@ -21,13 +22,10 @@ from finsight.fleet.paper import TABLES as PAPER_TABLES, Paper, PaperError
 
 logger = logging.getLogger(__name__)
 
-DAYS_PER_MONTH = 365 / 12
 # AWS keeps revising recent costs, so live paper days are scored once they settle.
 LIVE_SETTLE_DAYS = 2
-CSV_REQUIRED = ("resource_id", "day", "instance_type")
-CSV_NUMBERS = ("cost_usd", "cpu_avg", "cpu_peak", "mem_peak", "ple_min", "active_users")
-
-
+# A server with no reading for this many days is treated as no longer running.
+GONE_AFTER_DAYS = 3
 class UserError(Exception):
     """A request that cannot be done, with a message for the user."""
 
@@ -42,7 +40,8 @@ class Service:
         stored = self.store.get_setting("mode")
         if stored and stored != config.app_mode:
             raise RuntimeError(
-                f"{config.database_path} holds {stored} data. Set DATABASE_PATH to another file for {config.app_mode} mode"
+                f"{config.database_path} holds {stored} data. "
+                f"Set DATABASE_PATH to another file for {config.app_mode} mode"
             )
         self.store.set_setting("mode", config.app_mode)
         if self.is_demo:
@@ -83,30 +82,40 @@ class Service:
             if not cost and not capacity:
                 raise UserError("No source is linked. Set COST_API_URL and CAPACITY_API_URL, or import a CSV file")
             known = self.store.resources()
-            accounts = {r.account_id for r in known.values() if r.account_id}
-            days = [day] if self.is_demo else [day - timedelta(days=n) for n in range(self.config.cost_sync_days)]
-            results: Dict[str, dict] = {}
-            with ThreadPoolExecutor(2) as pool:
-                snapshot_job = pool.submit(capacity.snapshot) if capacity else None
-                # A first sync learns the accounts from the capacity app, so cost has to wait for it.
-                if not accounts and snapshot_job:
-                    try:
-                        accounts = {r.account_id for r in snapshot_job.result().resources if r.account_id}
-                    except SourceError:
-                        pass  # Reported below.
-                cost_job = pool.submit(
-                    lambda: {d: cost.daily_costs(d, accounts) for d in days}) if cost and accounts else None
-                if snapshot_job:
-                    results["capacity"] = self._record("capacity", day, snapshot_job, self._save_snapshot)
-                if cost_job:
-                    results["cost"] = self._record("cost", day, cost_job, self._save_costs)
-                elif cost:
-                    self._log_run("cost", day, False, 0, "Waiting for the capacity app to list the AWS accounts")
-                    results["cost"] = {"ok": False, "servers": 0, "message": "Waiting for the capacity app"}
+            results = self._read_sources(day, cost, capacity, known)
             if cost:
                 self._add_tags(cost, set(self.store.resources()) - set(known), day)
             scored = self._advance_paper()
             return {"day": day.isoformat(), "sources": results, "paper_days_scored": scored}
+
+    def _read_sources(self, day: date, cost: Optional[CostClient], capacity: Optional[CapacityClient],
+                      known: Dict[str, Resource]) -> Dict[str, dict]:
+        """Call both apps in parallel and save what each returns."""
+        accounts = {r.account_id for r in known.values() if r.account_id}
+        if self.is_demo:
+            days = [day]
+        else:
+            days = [day - timedelta(days=n) for n in range(self.config.cost_sync_days)]
+        results: Dict[str, dict] = {}
+        with ThreadPoolExecutor(2) as pool:
+            snapshot_job = pool.submit(capacity.snapshot) if capacity else None
+            # A first sync learns the accounts from the capacity app, so cost has to wait for it.
+            if not accounts and snapshot_job:
+                try:
+                    accounts = {r.account_id for r in snapshot_job.result().resources if r.account_id}
+                except SourceError:
+                    pass  # Reported below.
+            cost_job = None
+            if cost and accounts:
+                cost_job = pool.submit(lambda: {d: cost.daily_costs(d, accounts) for d in days})
+            if snapshot_job:
+                results["capacity"] = self._record("capacity", day, snapshot_job, self._save_snapshot)
+            if cost_job:
+                results["cost"] = self._record("cost", day, cost_job, self._save_costs)
+            elif cost:
+                self._log_run("cost", day, False, 0, "Waiting for the capacity app to list the AWS accounts")
+                results["cost"] = {"ok": False, "servers": 0, "message": "Waiting for the capacity app"}
+        return results
 
     def _record(self, source, day, job, save) -> dict:
         try:
@@ -115,7 +124,8 @@ class Service:
             servers, ok, message = 0, False, str(error)
         except (KeyError, TypeError, AttributeError) as error:
             logger.exception("Unexpected %s response", source)
-            servers, ok, message = 0, False, f"The {source} app sent data in an unexpected format ({type(error).__name__})"
+            message = f"The {source} app sent data in an unexpected format ({type(error).__name__})"
+            servers, ok = 0, False
         self._log_run(source, day, ok, servers, message)
         return {"ok": ok, "servers": servers, "message": message}
 
@@ -126,14 +136,15 @@ class Service:
 
     def _save_snapshot(self, day, snap) -> int:
         self.store.save_resources(snap.resources)
-        self.store.save_observations(
-            (r.resource_id, Observation(
+        rows = []
+        for r in snap.resources:
+            usage = snap.usage[r.resource_id]
+            rows.append((r.resource_id, Observation(
                 day=day, instance_type=snap.instance_types[r.resource_id],
-                cpu_avg=u.cpu_avg, cpu_peak=u.cpu_peak, mem_peak=u.mem_peak,
+                cpu_avg=usage.cpu_avg, cpu_peak=usage.cpu_peak, mem_peak=usage.mem_peak,
                 ple_min=snap.ple_min.get(r.resource_id), active_users=snap.active_users.get(r.service),
-            ))
-            for r in snap.resources for u in [snap.usage[r.resource_id]]
-        )
+            )))
+        self.store.save_observations(rows)
         return len(snap.resources)
 
     def _save_costs(self, day, costs) -> int:
@@ -163,51 +174,34 @@ class Service:
             runs = [dict(r) for r in conn.execute("SELECT * FROM sync_runs ORDER BY id DESC LIMIT 20")]
         day = self.store.day_range()[1]
         fleet = self.store.fleet(day, day) if day else []
-        match = {"both": 0, "cost_only": 0, "capacity_only": 0, "memory_unknown": 0}
-        for resource, (obs, *_) in fleet:
-            has_cost, has_usage = obs.cost_usd is not None, obs.cpu_peak is not None
-            if has_cost or has_usage:
-                match["both" if has_cost and has_usage else "cost_only" if has_cost else "capacity_only"] += 1
-            if has_usage and (obs.mem_peak if resource.role == "app" else obs.ple_min) is None:
-                match["memory_unknown"] += 1
         return {
-            "mode": self.config.app_mode, "day": day.isoformat() if day else None, "match": match, "runs": runs,
+            "mode": self.config.app_mode,
+            "day": day.isoformat() if day else None,
+            "match": _source_match(fleet),
+            "runs": runs,
             "linked": {"cost": self.is_demo or bool(self.config.cost_api_url),
                        "capacity": self.is_demo or bool(self.config.capacity_api_url)},
-            "latest": latest, "claude": bool(self.config.anthropic_api_key),
+            "latest": latest,
+            "claude": bool(self.config.anthropic_api_key),
         }
 
     def import_csv(self, text: str) -> dict:
         if self.is_demo:
             raise UserError("Demo mode uses simulated data. Start in live mode to import your own")
         reader = csv.DictReader(io.StringIO(text.lstrip("﻿")))
-        missing = [c for c in CSV_REQUIRED if c not in (reader.fieldnames or [])]
+        missing = [c for c in csv_import.REQUIRED if c not in (reader.fieldnames or [])]
         if missing:
             raise UserError(f"The file needs these columns: {', '.join(missing)}")
         resources, rows, unknown_types = {}, [], set()
         for row in reader:
-            line = reader.line_num
             try:
-                day = date.fromisoformat((row["day"] or "").strip())
-                values = {n: float(row[n]) if (row.get(n) or "").strip() else None for n in CSV_NUMBERS}
-            except ValueError as error:
-                raise UserError(f"Line {line}: {error}") from error
-            if any(v is not None and not 0 <= v < 1e12 for v in values.values()):
-                raise UserError(f"Line {line}: numbers must be zero or more")
-            if any(values[n] is not None and values[n] > 100 for n in ("cpu_avg", "cpu_peak", "mem_peak")):
-                raise UserError(f"Line {line}: CPU and memory are percentages, so they cannot be above 100")
-            rid, size = (row["resource_id"] or "").strip(), (row["instance_type"] or "").strip()
-            if not rid or not size:
-                raise UserError(f"Line {line}: resource_id and instance_type are required")
-            if not self.catalog.get(size):
-                unknown_types.add(size)
-            text_value = lambda n: (row.get(n) or "").strip()  # noqa: E731
-            resources[rid] = Resource(
-                rid, text_value("name") or rid, text_value("service") or "untagged", text_value("team"),
-                text_value("environment"), text_value("account_id"), text_value("region"),
-                "db" if text_value("role").lower() == "db" else "app",
-            )
-            rows.append((rid, Observation(day=day, instance_type=size, **values)))
+                resource, observation = csv_import.parse_row(row, reader.line_num)
+            except csv_import.CsvRowError as error:
+                raise UserError(str(error)) from error
+            if not self.catalog.get(observation.instance_type):
+                unknown_types.add(observation.instance_type)
+            resources[resource.resource_id] = resource
+            rows.append((resource.resource_id, observation))
         if not rows:
             raise UserError("The file has no rows")
         with self.store.lock:
@@ -273,6 +267,7 @@ class Service:
 
     # Analysis
     def overview(self) -> dict:
+        """Every running server with its sizing decision, rolled up by service and in total."""
         day = self.store.last_day_with_both() or self.store.day_range()[1]
         policy = self.store.policy()
         limits = {"cpu_pct": policy.cpu_limit_pct, "mem_pct": policy.mem_limit_pct}
@@ -280,75 +275,40 @@ class Service:
             return {"day": None, "limits": limits, "servers": [], "services": [], "totals": None}
         servers = []
         for resource, history in self.store.fleet(day - timedelta(days=policy.lookback_days), day):
-            latest = history[-1]
-            if (day - latest.day).days > 3:
-                continue  # No longer running
-            costs = [o.cost_usd for o in history if o.cost_usd is not None and (day - o.day).days < 7]
-            monthly = sum(costs) / len(costs) * DAYS_PER_MONTH if costs else None
-            row = {
-                "resource_id": resource.resource_id, "name": resource.name, "service": resource.service,
-                "team": resource.team, "role": resource.role, "instance_type": latest.instance_type,
-                "monthly_usd": monthly, "active_users": latest.active_users, "saving_usd": 0.0,
-            }
-            held = self.catalog.get(latest.instance_type)
-            if held is None:
-                servers.append({**row, "status": "unknown", "action": "keep", "to_type": latest.instance_type,
-                                "reason": f"{latest.instance_type} is not in the catalog", "evidence": {}})
+            if (day - history[-1].day).days > GONE_AFTER_DAYS:
                 continue
-            decision = decide(resource, history, held, day, policy, self.catalog)
-            runway = decision.evidence.get("days_to_limit")
-            if not decision.evidence:
-                status = "unknown"
-            elif runway == 0:
-                status = "short"
-            elif decision.action == "add" or (runway is not None and runway <= policy.horizon_days):
-                status = "at_risk"
-            else:
-                status = "oversized" if decision.action == "reduce" else "right_sized"
-            if monthly is not None:
-                row["saving_usd"] = monthly * (1 - self.catalog.get(decision.to_type).hourly_usd / held.hourly_usd)
-            servers.append({**row, "status": status, "action": decision.action, "to_type": decision.to_type,
-                            "reason": decision.reason, "evidence": decision.evidence})
-        return {"day": day.isoformat(), "limits": limits, "servers": servers, "services": self._by_service(servers),
-                "totals": self._totals(servers)}
+            servers.append(self._server_row(resource, history, day, policy))
+        return {"day": day.isoformat(), "limits": limits, "servers": servers,
+                "services": rollup.by_service(servers), "totals": rollup.totals(servers)}
 
-    @staticmethod
-    def _totals(servers: List[dict]) -> dict:
-        return {
-            "monthly_usd": sum(s["monthly_usd"] or 0 for s in servers), "servers": len(servers),
-            "reducible_usd": sum(s["saving_usd"] for s in servers if s["action"] == "reduce"),
-            "reduce_count": sum(s["action"] == "reduce" for s in servers),
-            "needed_usd": -sum(s["saving_usd"] for s in servers if s["action"] == "add"),
-            "add_count": sum(s["action"] == "add" for s in servers),
-            "at_risk": sum(s["status"] in ("short", "at_risk") for s in servers),
+    def _server_row(
+        self, resource: Resource, history: List[Observation], day: date, policy: Policy
+    ) -> rollup.ServerRow:
+        latest = history[-1]
+        monthly = rollup.monthly_cost(history, day)
+        base = {
+            "resource_id": resource.resource_id, "name": resource.name, "service": resource.service,
+            "team": resource.team, "role": resource.role, "instance_type": latest.instance_type,
+            "monthly_usd": monthly, "active_users": latest.active_users, "saving_usd": 0.0,
         }
-
-    @staticmethod
-    def _by_service(servers: List[dict]) -> List[dict]:
-        order = ["short", "at_risk", "oversized", "right_sized", "unknown"]
-        out = []
-        for name in sorted({s["service"] for s in servers}):
-            group = [s for s in servers if s["service"] == name]
-            cost = sum(s["monthly_usd"] or 0 for s in group)
-            users = max((s["active_users"] or 0 for s in group), default=0)
-            cpu = [s["evidence"]["now"]["cpu_peak_pct"] for s in group if s["evidence"]]
-            mem = [m for s in group if s["evidence"] and (m := s["evidence"]["now"]["mem_peak_pct"]) is not None]
-            runway = [r for s in group if (r := s["evidence"].get("days_to_limit")) is not None]
-            out.append({
-                "service": name, "team": next((s["team"] for s in group if s["team"]), ""), "servers": len(group),
-                "monthly_usd": cost, "usd_per_1k_users": cost / users * 1000 if users else None,
-                "cpu_peak_pct": max(cpu) if cpu else None, "mem_peak_pct": max(mem) if mem else None,
-                "days_to_limit": min(runway) if runway else None,
-                "status": min((s["status"] for s in group), key=order.index),
-                "saving_usd": sum(s["saving_usd"] for s in group),
-            })
-        return sorted(out, key=lambda s: -s["monthly_usd"])
+        held = self.catalog.get(latest.instance_type)
+        if held is None:
+            return {**base, "status": "unknown", "action": "keep", "to_type": latest.instance_type,
+                    "reason": f"{latest.instance_type} is not in the catalog", "evidence": {}}
+        decision = decide(resource, history, held, day, policy, self.catalog)
+        if monthly is not None:
+            new_rate = self.catalog.get(decision.to_type).hourly_usd
+            base["saving_usd"] = monthly * (1 - new_rate / held.hourly_usd)
+        return {**base, "status": rollup.server_status(decision, policy), "action": decision.action,
+                "to_type": decision.to_type, "reason": decision.reason, "evidence": decision.evidence}
 
     def history(self, resource_id: str) -> dict:
         entry = next(((r, h) for r, h in self.store.fleet() if r.resource_id == resource_id), None)
         if not entry:
             raise UserError("That server was not found")
-        return {"resource": entry[0].__dict__, "days": [{**o.__dict__, "day": o.day.isoformat()} for o in entry[1][-120:]]}
+        resource, observations = entry
+        days = [{**o.__dict__, "day": o.day.isoformat()} for o in observations[-120:]]
+        return {"resource": resource.__dict__, "days": days}
 
     def insights(self) -> Optional[dict]:
         """Spending, up to the last day whose cost has settled."""
@@ -388,3 +348,20 @@ class Service:
 
     def save_policy(self, policy: Policy) -> None:
         self.store.set_setting("policy", policy.model_dump())
+
+
+def _source_match(fleet) -> Dict[str, int]:
+    """How many servers each app reported on the latest day."""
+    match = {"both": 0, "cost_only": 0, "capacity_only": 0, "memory_unknown": 0}
+    for resource, (obs, *_) in fleet:
+        has_cost, has_usage = obs.cost_usd is not None, obs.cpu_peak is not None
+        if has_cost and has_usage:
+            match["both"] += 1
+        elif has_cost:
+            match["cost_only"] += 1
+        elif has_usage:
+            match["capacity_only"] += 1
+        memory = obs.mem_peak if resource.role == "app" else obs.ple_min
+        if has_usage and memory is None:
+            match["memory_unknown"] += 1
+    return match

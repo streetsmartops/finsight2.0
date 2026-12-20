@@ -82,7 +82,8 @@ class Tour:
         hit = any(what(e) == "EKS-Compute" for e in ev[:3])
         self.line(f'Q: "{QUESTION}"', md=f'**Q:** "{QUESTION}"')
         self.line(f"top-3 evidence: {top}", "g" if hit else "r",
-                  md=f"Top-3 evidence: {top} → " + ("**EKS-Compute present** ✅" if hit else "**EKS-Compute missing** ⛔"))
+                  md=f"Top-3 evidence: {top} → "
+                  + ("**EKS-Compute present** ✅" if hit else "**EKS-Compute missing** ⛔"))
         return ev
 
     def backtest(self, body: dict) -> dict:
@@ -125,7 +126,8 @@ class Tour:
     def run(self) -> None:
         code, h = self.call("/api/health")
         if code != 200:
-            raise SystemExit(f"FinSight is not answering at {self.url} (HTTP {code}). Start it with ./demo/showcase/showcase.sh")
+            raise SystemExit(f"FinSight is not answering at {self.url} (HTTP {code}). "
+                             "Start it with ./demo/showcase/showcase.sh")
         code, cfg = self.call("/api/config")
         if not cfg.get("ui_enabled"):
             raise SystemExit("The control plane is off on this server (FINSIGHT_CONFIG_UI=0).")
@@ -173,7 +175,8 @@ class Tour:
 
         self.act(5, "The undo", "The noise is too much for the on-call team. Roll back to v2: a rollback is a "
                  "new version, so the audit trail keeps every step.")
-        code, r = self.call("/api/config/rollback", {"version": 2, "note": "too noisy for on-call", "author": "showcase"})
+        code, r = self.call("/api/config/rollback",
+                            {"version": 2, "note": "too noisy for on-call", "author": "showcase"})
         self.line(f"rollback → {code}, now v{r['version']} (restores v2)", "g",
                   md=f"Rollback → **{code}**, active config is now **v{r['version']}** (restores v2)")
         _, o = self.call("/api/overview")

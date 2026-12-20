@@ -27,7 +27,7 @@ jobs:
       - name: Evals (golden questions; fails on any unexpected regression)
         run: python evals/run_evals.py --strict --report "$RUNNER_TEMP/REPORT.md"
       - name: Config backtests (every scenario must get its expected verdict)
-        run: PYTHONPATH=src python -m finsight.backtest --all --check-expectations --report "$RUNNER_TEMP/BACKTEST_REPORT.md"
+        run: PYTHONPATH=src python -m finsight.config_backtest --all --check-expectations --report "$RUNNER_TEMP/BACKTEST_REPORT.md"
       - name: App web pages
         working-directory: frontend
         run: npm ci && npm run lint && npm test && npm run build

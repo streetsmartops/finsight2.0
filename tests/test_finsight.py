@@ -16,7 +16,6 @@ import sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import re
-import numpy as np
 import pandas as pd
 
 from finsight import (

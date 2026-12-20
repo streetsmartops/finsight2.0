@@ -309,34 +309,58 @@ async function runBacktest() {
 const pct = v => (typeof v === "number" ? (v <= 1 ? (v * 100).toFixed(1) + "%" : v) : esc(v));
 
 function renderBacktest(r) {
-  const blocking = r.gates.filter(g => !g.ok && g.severity === "blocking").map(g => g.name);
-  const warns = r.gates.filter(g => !g.ok && g.severity !== "blocking").map(g => g.name);
+  $("bt").innerHTML = verdictHtml(r) + gatesHtml(r.gates) + impactHtml(r) + applyBarHtml(r.verdict);
+}
+
+function verdictHtml(r) {
+  const failed = severity => r.gates.filter(g => !g.ok && (g.severity === "blocking") === severity).map(g => g.name);
   const why = r.verdict === "PASS" ? "Every gate holds. Safe to apply."
-    : r.verdict === "WARN" ? "No guardrail broken, but: " + warns.join("; ") + ". Apply needs an acknowledgement."
-    : "Blocked by: " + blocking.join("; ") + ".";
-  let html = `<div class="verdict"><span class="v ${r.verdict}">${r.verdict}</span><span class="why">${esc(why)}</span></div>`;
-  html += '<table><thead><tr><th>Gate</th><th class="num">Active</th><th class="num">Candidate</th><th></th></tr></thead><tbody>';
-  r.gates.forEach(g => {
+    : r.verdict === "WARN" ? "No guardrail broken, but: " + failed(false).join("; ") + ". Apply needs an acknowledgement."
+    : "Blocked by: " + failed(true).join("; ") + ".";
+  return `<div class="verdict"><span class="v ${r.verdict}">${r.verdict}</span><span class="why">${esc(why)}</span></div>`;
+}
+
+function gatesHtml(gates) {
+  const rows = gates.map(g => {
     const cls = g.ok ? "ok" : (g.severity === "blocking" ? "bad" : "meh");
-    html += `<tr><td style="color:var(--ink)">${esc(g.name)}<div class="sev">${g.severity} · ${esc(g.rule)}</div></td>
+    const mark = g.ok ? "✓" : (g.severity === "blocking" ? "✕" : "!");
+    return `<tr><td style="color:var(--ink)">${esc(g.name)}<div class="sev">${g.severity} · ${esc(g.rule)}</div></td>
       <td class="num">${pct(g.active)}</td><td class="num ${cls}">${pct(g.candidate)}</td>
-      <td class="${cls}">${g.ok ? "✓" : (g.severity === "blocking" ? "✕" : "!")}</td></tr>`;
+      <td class="${cls}">${mark}</td></tr>`;
   });
-  html += "</tbody></table>";
+  return '<table><thead><tr><th>Gate</th><th class="num">Active</th><th class="num">Candidate</th><th></th></tr></thead>'
+    + "<tbody>" + rows.join("") + "</tbody></table>";
+}
+
+function impactHtml(r) {
   const i = r.impact, A = r.active, C = r.candidate;
-  html += `<div class="impact"><ul>
-    <li>Golden questions <b>${i.eval_pass.active} → ${i.eval_pass.candidate}</b>${i.golden_fixed.length ? " · fixed " + esc(i.golden_fixed.join(", ")) : ""}${i.golden_broken.length ? ' · <span class="bad">broke ' + esc(i.golden_broken.join(", ")) + "</span>" : ""}</li>
-    <li>Anomalies flagged <b>${i.anomalies_flagged.active} → ${i.anomalies_flagged.candidate}</b> against ${C.anomalies.labelled_incident_days} labelled incident stream-days (recall ${pct(A.anomalies.recall)} → ${pct(C.anomalies.recall)})</li>
-    <li>Capacity holdout MAPE <b>${A.capacity.mape_pct}% → ${C.capacity.mape_pct}%</b> · breach alerts ${A.capacity.alerts_raised} → ${C.capacity.alerts_raised}</li>
-    <li>Unreliable-LLM drill grounded <b>${C.guardrail.grounded}/${C.guardrail.questions}</b> (citation verification ${C.guardrail.llm_answers_rejected ? "rejected " + C.guardrail.llm_answers_rejected + " bad answers" : "rejected none"})</li>
-    <li>Capacity status changes: <b>${i.status_changes.length ? i.status_changes.map(s => esc(s.stream) + " " + s.from + "→" + s.to).join(", ") : "none"}</b></li>
+  const fixed = i.golden_fixed.length ? " · fixed " + esc(i.golden_fixed.join(", ")) : "";
+  const broke = i.golden_broken.length
+    ? ' · <span class="bad">broke ' + esc(i.golden_broken.join(", ")) + "</span>" : "";
+  const rejected = C.guardrail.llm_answers_rejected
+    ? "rejected " + C.guardrail.llm_answers_rejected + " bad answers" : "rejected none";
+  const statuses = i.status_changes.length
+    ? i.status_changes.map(s => esc(s.stream) + " " + s.from + "→" + s.to).join(", ") : "none";
+  return `<div class="impact"><ul>
+    <li>Golden questions <b>${i.eval_pass.active} → ${i.eval_pass.candidate}</b>${fixed}${broke}</li>
+    <li>Anomalies flagged <b>${i.anomalies_flagged.active} → ${i.anomalies_flagged.candidate}</b>
+      against ${C.anomalies.labelled_incident_days} labelled incident stream-days
+      (recall ${pct(A.anomalies.recall)} → ${pct(C.anomalies.recall)})</li>
+    <li>Capacity holdout MAPE <b>${A.capacity.mape_pct}% → ${C.capacity.mape_pct}%</b>
+      · breach alerts ${A.capacity.alerts_raised} → ${C.capacity.alerts_raised}</li>
+    <li>Unreliable-LLM drill grounded <b>${C.guardrail.grounded}/${C.guardrail.questions}</b>
+      (citation verification ${rejected})</li>
+    <li>Capacity status changes: <b>${statuses}</b></li>
   </ul></div>`;
-  html += `<div class="applybar">
+}
+
+function applyBarHtml(verdict) {
+  const ack = verdict === "WARN" ? '<label><input type="checkbox" id="ack"> I accept the warning above</label>' : "";
+  const label = verdict === "FAIL" ? "Try to apply (will be refused)" : "Apply as v" + (CFG.version + 1);
+  return `<div class="applybar">
     <input type="text" id="note" placeholder="Change note for the audit trail (e.g. fix cost-01 ranking)" maxlength="300">
-    ${r.verdict === "WARN" ? '<label><input type="checkbox" id="ack"> I accept the warning above</label>' : ""}
-    <div><button class="btn ${r.verdict === "FAIL" ? "danger" : "primary"}" onclick="applyCand()" ${r.verdict === "FAIL" ? "" : ""}>
-      ${r.verdict === "FAIL" ? "Try to apply (will be refused)" : "Apply as v" + (CFG.version + 1)}</button></div></div>`;
-  $("bt").innerHTML = html;
+    ${ack}
+    <div><button class="btn ${verdict === "FAIL" ? "danger" : "primary"}" onclick="applyCand()">${label}</button></div></div>`;
 }
 
 async function applyCand() {

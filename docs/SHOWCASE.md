@@ -49,10 +49,10 @@ That's the forward-deployed loop in miniature: customer question → defect → 
 | Act | Capability | Where it is in the code |
 |---|---|---|
 | 1 | Evals that find real defects, not vanity metrics | `evals/golden.json` · `src/finsight/evaluation.py` |
-| 2 | Changes measured against ground truth before rollout | `src/finsight/backtest.py::compare` |
+| 2 | Changes measured against ground truth before rollout | `src/finsight/config_backtest.py::compare` |
 | 3 | Safety guardrails that are tested, not assumed | `guardrail_drill()` · `rag.py` citation verification |
 | 4 | Separating "safe" from "a business decision" | gate severities · `acknowledge_warning` |
-| 5 | Operability: versioning, audit, rollback | `src/finsight/config.py::ConfigStore` |
+| 5 | Operability: versioning, audit, rollback | `src/finsight/engine_config.py::ConfigStore` |
 | 6 | Turning a policy question into evidence | status-impact diff in the backtest |
 | 7 | CI as the enforcement point | `.github/workflows/ci.yml` · `tests/test_config.py` |
 

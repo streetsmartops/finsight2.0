@@ -2,7 +2,7 @@
 FinSight :: Evaluation — score a RAG instance against the golden question set
 =============================================================================
 
-Shared by ``evals/run_evals.py`` (CI gate) and ``finsight.backtest`` (config
+Shared by ``evals/run_evals.py`` (CI gate) and ``finsight.config_backtest`` (config
 backtests), so both judge answers by exactly the same rules.
 """
 
@@ -58,27 +58,37 @@ def run_golden(rag, cases: list[dict[str, Any]] | None = None) -> dict[str, Any]
     corpus_ids = {c.id for c in rag.cards}
     rows, latencies = [], []
     for case in cases:
-        t0 = time.perf_counter()
-        ans = rag.ask(case["q"])
-        latencies.append((time.perf_counter() - t0) * 1000)
-        rows.append((case, ans, check(case, ans, corpus_ids)))
+        started = time.perf_counter()
+        answer = rag.ask(case["q"])
+        latencies.append((time.perf_counter() - started) * 1000)
+        rows.append((case, answer, check(case, answer, corpus_ids)))
+    return {"rows": rows, **_scores(rows), **_latency(latencies)}
 
-    n = len(rows)
-    off = [(c, a) for c, a, _ in rows if c["expect"].get("decline")]
-    dim = [(c, f) for c, _, f in rows if "top3" in c["expect"]]
-    lat = sorted(latencies)
+
+def _scores(rows: list[tuple]) -> dict[str, Any]:
+    """Pass counts. Each row is (case, answer, failed expectations)."""
+    def grounded(answer) -> bool:
+        return set(answer.citations) <= {e.id for e in answer.evidence}
+
+    off_domain = [answer for case, answer, _ in rows if case["expect"].get("decline")]
+    ranked = [fails for case, _, fails in rows if "top3" in case["expect"]]
     return {
-        "rows": rows,
-        "n": n,
-        "passed": sum(1 for _, _, f in rows if not f),
-        "grounded": sum(1 for _, a, _ in rows if set(a.citations) <= {e.id for e in a.evidence}),
-        "declines_ok": sum(1 for _, a in off if not a.evidence and not a.citations),
-        "declines_total": len(off),
-        "hit3": sum(1 for _, f in dim if not any(x.startswith("no top-3") for x in f)),
-        "hit3_total": len(dim),
-        "llm_used": sum(1 for _, a, _ in rows if a.used_llm),
-        "regressions": [c["id"] for c, _, f in rows if f and not c.get("known_issue")],
-        "failed_ids": [c["id"] for c, _, f in rows if f],
-        "p50_ms": statistics.median(lat) if lat else 0.0,
-        "p95_ms": lat[max(0, int(round(0.95 * n)) - 1)] if lat else 0.0,
+        "n": len(rows),
+        "passed": sum(1 for _, _, fails in rows if not fails),
+        "grounded": sum(1 for _, answer, _ in rows if grounded(answer)),
+        "declines_ok": sum(1 for answer in off_domain if not answer.evidence and not answer.citations),
+        "declines_total": len(off_domain),
+        "hit3": sum(1 for fails in ranked if not any(f.startswith("no top-3") for f in fails)),
+        "hit3_total": len(ranked),
+        "llm_used": sum(1 for _, answer, _ in rows if answer.used_llm),
+        "regressions": [case["id"] for case, _, fails in rows if fails and not case.get("known_issue")],
+        "failed_ids": [case["id"] for case, _, fails in rows if fails],
     }
+
+
+def _latency(latencies: list[float]) -> dict[str, float]:
+    ordered = sorted(latencies)
+    if not ordered:
+        return {"p50_ms": 0.0, "p95_ms": 0.0}
+    p95_index = max(0, int(round(0.95 * len(ordered))) - 1)
+    return {"p50_ms": statistics.median(ordered), "p95_ms": ordered[p95_index]}
